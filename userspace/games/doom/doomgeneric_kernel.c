@@ -13,6 +13,7 @@
 #include "../../include/key_codes.h"
 #include "../../lib/syscall.h"
 #include "doomgeneric/doomgeneric.h"
+#include "doomgeneric/doomtype.h"
 #include <stdint.h>
 
 extern void doomgeneric_Create(int argc, char **argv);
@@ -22,6 +23,69 @@ extern int printf(const char *fmt, ...);
 static struct fb_info fbi;
 static uint32_t *fb;
 static uint32_t ox, oy; /* centring offset within the host fb */
+static uint32_t draw_width, draw_height;
+static boolean aspect_correction = true;
+static boolean full_damage       = true;
+
+static void update_viewport(void) {
+  uint32_t aspect_x = aspect_correction ? 4 : 8;
+  uint32_t aspect_y = aspect_correction ? 3 : 5;
+
+  draw_width  = (uint32_t)fbi.width;
+  draw_height = (uint32_t)fbi.height;
+
+  if (fbi.width * aspect_y > fbi.height * aspect_x) {
+    draw_width = fbi.height * aspect_x / aspect_y;
+  } else {
+    draw_height = fbi.width * aspect_y / aspect_x;
+  }
+
+  ox = (fbi.width - draw_width) / 2;
+  oy = (fbi.height - draw_height) / 2;
+}
+
+static void clear_framebuffer(void) {
+  for (uint32_t y = 0; y < fbi.height; y++) {
+    uint32_t *row = (uint32_t *)((uint8_t *)fb + y * fbi.pitch);
+
+    memset(row, 0, fbi.width * sizeof(uint32_t));
+  }
+}
+
+static bool update_framebuffer(void) {
+  struct fb_info current;
+
+  if (fb_info(&current) != 0)
+    return false;
+
+  if (!current.width || !current.height || current.bpp != 32 || current.pitch < current.width * 4)
+    return false;
+
+  if (fb && current.width == fbi.width && current.height == fbi.height &&
+      current.pitch == fbi.pitch)
+    return true;
+
+  uint32_t *mapped = fb_map();
+
+  if ((intptr_t)mapped <= 0)
+    return false;
+
+  fb  = mapped;
+  fbi = current;
+
+  update_viewport();
+  clear_framebuffer();
+
+  full_damage = true;
+
+  printf("[DOOM] Framebuffer: %ux%u, viewport: %ux%u\n",
+         (unsigned)fbi.width,
+         (unsigned)fbi.height,
+         draw_width,
+         draw_height);
+
+  return true;
+}
 
 /* DOOM single-byte key codes , values mirror doomgeneric/doomkeys.h. */
 #define DOOM_KEY_RIGHTARROW 0xae
@@ -34,7 +98,8 @@ static uint32_t ox, oy; /* centring offset within the host fb */
 #define DOOM_KEY_BACKSPACE 0x7f
 #define DOOM_KEY_PAUSE 0xff
 #define DOOM_KEY_SHIFT (0x80 + 0x36)
-#define DOOM_KEY_CTRL (0x80 + 0x1d)
+#define DOOM_KEY_FIRE 0xa3
+#define DOOM_KEY_USE 0xa2
 #define DOOM_KEY_ALT (0x80 + 0x38)
 #define DOOM_KEY_F(n) (0x80 + 0x3a + (n)) /* F1=0x3b, F2=0x3c, ... */
 
@@ -54,7 +119,7 @@ static unsigned char linux_to_doom(uint16_t k) {
   case KEY_PAUSE:
     return DOOM_KEY_PAUSE;
   case KEY_SPACE:
-    return ' ';
+    return DOOM_KEY_USE;
   case KEY_UP:
     return DOOM_KEY_UPARROW;
   case KEY_DOWN:
@@ -68,7 +133,7 @@ static unsigned char linux_to_doom(uint16_t k) {
     return DOOM_KEY_SHIFT;
   case KEY_LEFTCTRL:
   case KEY_RIGHTCTRL:
-    return DOOM_KEY_CTRL;
+    return DOOM_KEY_FIRE;
   case KEY_LEFTALT:
   case KEY_RIGHTALT:
     return DOOM_KEY_ALT;
@@ -197,27 +262,44 @@ static unsigned char linux_to_doom(uint16_t k) {
 
 /* Snapshot the framebuffer geometry and compute the (ox, oy) origin that
  * centres the 320x200 DOOM canvas inside it. */
-void DG_Init(void) {
-  fb_info(&fbi);
-  fb = (uint32_t *)fb_map();
-  ox = (fbi.width > DOOMGENERIC_RESX) ? (fbi.width - DOOMGENERIC_RESX) / 2 : 0;
-  oy = (fbi.height > DOOMGENERIC_RESY) ? (fbi.height - DOOMGENERIC_RESY) / 2 : 0;
-  printf("[DOOM] fb %dx%d, draw region offset=(%d,%d)\n",
-         (int)fbi.width,
-         (int)fbi.height,
-         (int)ox,
-         (int)oy);
-}
+void DG_Init(void) { update_framebuffer(); }
 
 /* Blit DG_ScreenBuffer (320x200 BGRA) to the framebuffer at (ox, oy). */
 void DG_DrawFrame(void) {
-  for (uint32_t y = 0; y < DOOMGENERIC_RESY; y++) {
-    uint32_t *src = &DG_ScreenBuffer[y * DOOMGENERIC_RESX];
-    uint32_t *dst = (uint32_t *)((uint8_t *)fb + (oy + y) * fbi.pitch + ox * 4);
-    for (uint32_t x = 0; x < DOOMGENERIC_RESX; x++)
-      dst[x] = src[x];
+  if (!update_framebuffer())
+    return;
+
+  if (!draw_width || !draw_height)
+    return;
+
+  uint64_t x_step = ((uint64_t)DOOMGENERIC_RESX << 16) / draw_width;
+
+  uint64_t y_step = ((uint64_t)DOOMGENERIC_RESY << 16) / draw_height;
+
+  uint64_t sy = 0;
+
+  for (uint32_t y = 0; y < draw_height; y++) {
+    const uint32_t *src = DG_ScreenBuffer + (sy >> 16) * DOOMGENERIC_RESX;
+
+    uint32_t *dst = (uint32_t *)((uint8_t *)fb + (oy + y) * fbi.pitch) + ox;
+
+    uint64_t sx = 0;
+
+    for (uint32_t x = 0; x < draw_width; x++) {
+      dst[x] = src[sx >> 16];
+      sx += x_step;
+    }
+
+    sy += y_step;
   }
-  fb_damage(ox, oy, DOOMGENERIC_RESX, DOOMGENERIC_RESY);
+
+  if (full_damage) {
+    fb_damage(0, 0, fbi.width, fbi.height);
+    full_damage = false;
+  } else {
+    fb_damage(ox, oy, draw_width, draw_height);
+  }
+
   yield();
 }
 
@@ -236,16 +318,17 @@ uint32_t DG_GetTicksMs(void) { return (uint32_t)get_ticks(); }
  * logged and skipped. */
 int DG_GetKey(int *pressed, unsigned char *doomKey) {
   uint16_t k;
-  while (kbd_poll(pressed, &k)) {
+
+  while (kbd_poll(pressed, &k) > 0) {
     unsigned char dk = linux_to_doom(k);
-    if (dk) {
-      *doomKey = dk;
-      return 1;
-    } else {
-      printf("unmapped key: %d\n", (int)k);
+
+    if (!dk)
       continue;
-    }
+
+    *doomKey = dk;
+    return 1;
   }
+
   return 0;
 }
 

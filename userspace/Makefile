@@ -128,6 +128,7 @@ DOOM_SOURCES := $(filter-out \
                 $(DOOM_SRC_DIR)/i_allegromusic.c \
                 $(DOOM_SRC_DIR)/i_allegrosound.c \
                 $(DOOM_SRC_DIR)/i_sdlmusic.c \
+                $(DOOM_SRC_DIR)/i_sound.c \
                 $(DOOM_SRC_DIR)/i_sdlsound.c \
                 $(DOOM_SRC_DIR)/i_cdmus.c \
                 $(DOOM_SRC_DIR)/i_joystick.c, \
@@ -135,7 +136,7 @@ DOOM_SOURCES := $(filter-out \
 
 DOOM_OBJS := $(DOOM_SOURCES:.c=.o)
 
-DOOM_PLATFORM_SRC := games/doom/doomgeneric_kernel.c games/doom/joystick_stub.c
+DOOM_PLATFORM_SRC := games/doom/doomgeneric_kernel.c games/doom/joystick_stub.c games/doom/sound_gaia.c
 DOOM_PLATFORM_OBJS := $(DOOM_PLATFORM_SRC:.c=.o)
 
 DOOM_EXTRA_OBJS := lib/string_extra.o lib/stdio_extra.o \
@@ -146,8 +147,9 @@ DOOM_CFLAGS  := -ffreestanding -nostdlib -fno-pie -mno-red-zone -static \
                   -I . -I include -I lib -I ../kernel \
                   -I $(DOOM_SRC_DIR) \
                   -std=gnu17 -O2 -Wno-error \
-                  -DNORMALUNIX -DLINUX
-
+                  -DNORMALUNIX -DLINUX \
+                  -DDOOMGENERIC_RESX=320 \
+                  -DDOOMGENERIC_RESY=200
 
 # Runtime output trees are separate even when C sources are shared.
 LIB_OBJS := $(addprefix ../build/userspace/elf/native/,$(LIB_OBJS))
