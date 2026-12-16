@@ -8,7 +8,8 @@
  *
  * The heap lives at a high-canonical kernel VA (HEAP_BASE) and grows on
  * demand by paging in fresh frames from the PMM. heap_grow + list_append
- * keep the no-adjacent-free-blocks invariant intact across grows.
+ * keep the no-adjacent-free-blocks invariant intact across grows, and a
+ * growth either maps every page it asked for or hands all of them back.
  */
 #include <memory/heap.h>
 #include <memory/pmm.h>
@@ -17,11 +18,16 @@
 #include <utilities/log.h>
 #include <utilities/string.h>
 
+/* Overridable so tests/heap_test.c can place the heap in a host mapping. */
+#ifndef HEAP_BASE
 #define HEAP_BASE 0xFFFF900000000000ULL
+#endif
 #define HEAP_INITIAL_PAGES 256 /* 1 MiB */
 #define SPLIT_THRESHOLD 16     /* payload bytes below which we won't split */
 
+#ifndef LARGE_ALLOC_VBASE
 #define LARGE_ALLOC_VBASE 0xFFFFA00000000000ULL
+#endif
 static u64 large_alloc_virt_offset = LARGE_ALLOC_VBASE;
 
 /* In-band header on every allocation. Doubly linked so kfree can fold
@@ -46,29 +52,58 @@ static struct block *head = 0;
 static struct block *tail = 0;
 static u64 heap_end       = 0;
 
-/* Map fresh frames at the top of the heap and report how many succeeded. */
-static usize heap_grow(usize pages) {
+/* Map fresh frames at `virt` onward and report how many succeeded. Stops at
+ * the first frame or mapping failure; the caller decides whether a partial
+ * result is useful or must be rolled back with unmap_pages. */
+static usize map_pages(u64 virt, usize pages) {
   usize mapped = 0;
   for (; mapped < pages; mapped++) {
     u64 phys = pmm_alloc_frame();
-    if (!phys) {
-      log_write("heap: OOM", KERNEL, LOG_ERROR);
+    if (!phys)
       break;
-    }
-    if (vmm_map(heap_end, phys, VMM_PRESENT | VMM_WRITE) != 0) {
+    if (vmm_map(virt + mapped * 4096, phys, VMM_PRESENT | VMM_WRITE) != 0) {
       pmm_free_frame(phys);
       log_write("heap: could not map growth page", KERNEL, LOG_ERROR);
       break;
     }
-    heap_end += 4096;
   }
   return mapped;
 }
 
+/* Undo map_pages: unmap each page and return its frame to the PMM.
+ * Intermediate page tables created on the way stay in place. They belong
+ * to a kernel-half PML4 slot every address space shares, cost one frame per
+ * 2 MiB of address range, and are reused by the next growth at the same
+ * address, so a failed growth cannot leak them repeatedly. */
+static void unmap_pages(u64 virt, usize pages) {
+  for (usize i = 0; i < pages; i++) {
+    u64 va   = virt + i * 4096;
+    u64 phys = vmm_translate(va);
+    if (!phys)
+      continue;
+    vmm_unmap(va);
+    pmm_free_frame(phys & ~0xFFFULL);
+  }
+}
+
+/* Grow the heap by exactly `pages` or not at all. A partial growth used to
+ * stay mapped as a free tail block that no request could use, so one
+ * oversized kmalloc could pin every free frame in the machine. */
+static int heap_grow(usize pages) {
+  usize mapped = map_pages(heap_end, pages);
+  if (mapped < pages) {
+    unmap_pages(heap_end, mapped);
+    log_write("heap: OOM", KERNEL, LOG_ERROR);
+    return -1;
+  }
+  heap_end += (u64)pages * 4096;
+  return 0;
+}
+
 void heap_init(void) {
   heap_end            = HEAP_BASE;
-  usize initial_pages = heap_grow(HEAP_INITIAL_PAGES);
-  if (initial_pages == 0) {
+  usize initial_pages = HEAP_INITIAL_PAGES;
+  if (heap_grow(initial_pages) != 0) {
     log_write("heap: initial allocation failed", KERNEL, LOG_ERROR);
     for (;;)
       __asm__ volatile("cli; hlt");
@@ -101,9 +136,15 @@ static void list_append(u64 region_start, usize region_bytes) {
     head = nb;
 }
 
+/* Largest request kmalloc considers. Anything near SIZE_MAX would wrap the
+ * rounding below and the page arithmetic in the growth path. */
+#define KMALLOC_MAX ((usize)1 << 46)
+
 void *kmalloc(usize size) {
   if (size == 0)
     return 0; /* zero-byte: politely decline */
+  if (size > KMALLOC_MAX)
+    return 0;
   /* 16, not 8: x86-64's widest scalar alignment, and the alignment fxsave
    * and fxrstor fault without. struct task_context carries an ALIGNED(16)
    * fxstate and is allocated from here, so an 8-byte-aligned payload would
@@ -134,41 +175,36 @@ void *kmalloc(usize size) {
       return (u8 *)b + sizeof(struct block);
     }
 
-    /* Out of fit. Grow heap, append (or merge into free tail), retry. */
-    usize needed = (size + sizeof(struct block) + 4095) / 4096;
+    /* Out of fit. Grow by just enough for this request: a free tail block
+     * absorbs the new pages, so only the shortfall needs mapping. Growth is
+     * all-or-nothing, so a failure leaves the heap exactly as it was. */
+    usize bytes = size + sizeof(struct block);
+    if (tail && tail->free)
+      bytes = size > tail->size ? size - tail->size : 0;
+    usize needed = bytes ? (bytes + 4095) / 4096 : 1;
     u64 old_end  = heap_end;
-    usize mapped = heap_grow(needed);
-    if (mapped == 0)
+    if (heap_grow(needed) != 0)
       return 0;
-    list_append(old_end, mapped * 4096);
+    list_append(old_end, needed * 4096);
   }
 }
 
 /* Page-granular allocator for buffers too big to want a heap block, living in
  * its own VA range. The offset only ever moves forward and there is no
  * large_free, so every allocation is effectively permanent , fine for the
- * boot-time buffers using it, wrong for anything with a lifecycle. */
+ * boot-time buffers using it, wrong for anything with a lifecycle. A failed
+ * request maps nothing and keeps no frames. */
 void *large_alloc(usize size) {
-  if (size == 0)
+  if (size == 0 || size > KMALLOC_MAX)
     return 0;
 
   usize pages    = (size + 4095) / 4096;
   u64 virt_start = large_alloc_virt_offset;
-
-  for (usize i = 0; i < pages; i++) {
-    u64 phys = pmm_alloc_frame();
-    if (!phys) {
-      log_write("LARGE_ALLOC: PMM Out of Memory!", KERNEL, LOG_ERROR);
-      return 0;
-    }
-
-    /* Both failure paths leak every frame mapped so far, and leave the
-     * partial mapping in place. Acceptable only because a failure here is
-     * already fatal in practice. */
-    if (vmm_map(virt_start + (i * 4096), phys, VMM_PRESENT | VMM_WRITE) != 0) {
-      log_write("LARGE_ALLOC: VMM mapping failed!", KERNEL, LOG_ERROR);
-      return 0;
-    }
+  usize mapped   = map_pages(virt_start, pages);
+  if (mapped < pages) {
+    unmap_pages(virt_start, mapped);
+    log_write("LARGE_ALLOC: out of memory", KERNEL, LOG_ERROR);
+    return 0;
   }
 
   large_alloc_virt_offset += pages * 4096;
