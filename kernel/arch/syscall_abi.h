@@ -65,6 +65,11 @@ struct mem_stats {
 #define BLOCKDEV_PARTITION 0x4u
 #define BLOCKDEV_PARTITIONED 0x8u
 #define BLOCKDEV_ESP 0x10u
+/* An optical drive (cdN): read-only, 2048-byte media behind 512-byte sectors.
+ * It is never a root or a /usbN candidate; the live boot medium is found on
+ * one by its identity, not by mounting it (kernel/fs/livemedia.c). 0x20 is
+ * the kernel's BLOCKDEV_OFFLINE. */
+#define BLOCKDEV_OPTICAL 0x40u
 
 struct blockdev_info {
   uint64_t sectors;

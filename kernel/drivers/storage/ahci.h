@@ -27,6 +27,7 @@
 
 /* PxCMD (Command and Status) Register Bits */
 #define AHCI_PxCMD_ST (1u << 0)  // Start
+#define AHCI_PxCMD_CLO (1u << 3) // Command List Override
 #define AHCI_PxCMD_FRE (1u << 4) // FIS Receive Enable
 #define AHCI_PxCMD_FR (1u << 14) // FIS Receive Running (Read-only)
 #define AHCI_PxCMD_CR (1u << 15) // Command List Running (Read-only)
@@ -266,6 +267,22 @@ int ahci_read_sector(struct AHCI_DEVICE_DATA *dev, int port, u64 lba, u32 count,
 int ahci_write_sector(struct AHCI_DEVICE_DATA *dev, int port, u64 lba, u32 count, void *buf_phys);
 
 int ahci_identify(struct AHCI_DEVICE_DATA *dev, int port, void *buf_phys);
+
+/* ATAPI: one SCSI command block, padded to the 16-byte ACMD area. */
+#define AHCI_PACKET_BYTES 16
+
+/* One physical buffer of a transfer: even length, at most 4 MiB. */
+struct ahci_segment {
+  u64 physical;
+  u32 bytes;
+};
+
+/* Send `packet` to the ATAPI device on `port`, moving data device-to-host
+ * into `segments` (none for a command without data). 0 on success, -1 when
+ * the command failed or the port is not ATAPI. A failure leaves the port
+ * usable: drives report "no disc" and "media changed" this way. */
+int ahci_packet(struct AHCI_DEVICE_DATA *dev, int port, const u8 packet[AHCI_PACKET_BYTES],
+                const struct ahci_segment *segments, u32 segment_count);
 int ahci_flush_cache(struct AHCI_DEVICE_DATA *dev, int port);
 
 #endif

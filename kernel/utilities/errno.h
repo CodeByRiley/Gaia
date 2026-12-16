@@ -58,6 +58,7 @@
 #define ENODEV 19 /* No such device */
 #define ENOSPC 28 /* No space left on device */
 #define EROFS 30  /* Read-only filesystem */
+#define ENOMEDIUM 123 /* No medium found (an empty optical drive) */
 
 /* Memory and address errors */
 #define ENOMEM 12 /* Out of memory */
@@ -142,6 +143,8 @@ static inline const char *kernel_errno_string(int error) {
     return "No space left on device";
   case EROFS:
     return "Read-only filesystem";
+  case ENOMEDIUM:
+    return "No medium found";
   case ESPIPE:
     return "Illegal seek";
   case ENAMETOOLONG:

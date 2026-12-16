@@ -19,6 +19,7 @@
 #define AHCI_GHC_AE (1u << 31) // AHCI Enable
 #define AHCI_GHC_HR (1u << 0)  // HBA Reset
 
+#define AHCI_CAP_SCLO (1u << 24) // Supports Command List Override
 #define AHCI_CAP_NCS_SHIFT 8 // Number of Command Slots, minus one
 #define AHCI_CAP_NCS_MASK 0x1F
 
@@ -132,24 +133,50 @@ static void ahci_clear_status(volatile void *port_base) {
   ahci_write32(port_base, AHCI_PORT_PxSERR, ahci_read32(port_base, AHCI_PORT_PxSERR));
 }
 
-/* One command builder for reads, writes, IDENTIFY and cache barriers.
- * A failed/timed-out command poisons this port: never reuse its DMA memory
- * while the HBA may still own it. Stop the engine before returning. */
-static int ahci_command(struct AHCI_DEVICE_DATA *dev, int port, u8 command, u64 lba, u32 count,
-                        void *buffer, u32 bytes, int writing) {
-  if (!dev || port < 0 || port >= AHCI_MAX_PORTS || bytes > 4u * 1024u * 1024u ||
-      (bytes && !buffer))
+/* Bring a port back after a failed ATAPI command. A CHECK CONDITION is how a
+ * CD drive reports ordinary events (media changed, not ready, no disc), so a
+ * failure there must cost one command, not the drive. The engine is already
+ * stopped; clear the error state, release a BSY the drive left behind with a
+ * command list override when the HBA supports it, and start again. */
+static int ahci_port_recover(struct AHCI_DEVICE_DATA *dev, volatile void *base) {
+  ahci_clear_status(base);
+  if ((ahci_read32(base, AHCI_PORT_PxTFD) & (AHCI_PxTFD_STS_BSY | AHCI_PxTFD_STS_DRQ)) &&
+      (ahci_read32(dev->abar_virtual, AHCI_CAP) & AHCI_CAP_SCLO)) {
+    ahci_write32(base, AHCI_PORT_PxCMD, ahci_read32(base, AHCI_PORT_PxCMD) | AHCI_PxCMD_CLO);
+    for (u32 i = 0; i < AHCI_SPIN_LIMIT && (ahci_read32(base, AHCI_PORT_PxCMD) & AHCI_PxCMD_CLO);
+         i++)
+      ahci_pause();
+  }
+  return ahci_port_start(base);
+}
+
+/* One command builder for reads, writes, IDENTIFY, cache barriers and ATAPI
+ * packets. `segments` lists the physical buffers, which need not be
+ * contiguous, so an ATAPI read can gather separate frames.
+ * A failed/timed-out command poisons a disk port: never reuse its DMA memory
+ * while the HBA may still own it. Stop the engine before returning. An ATAPI
+ * port is restarted instead (see ahci_port_recover). */
+static int ahci_issue(struct AHCI_DEVICE_DATA *dev, int port, u8 command, u64 lba, u32 count,
+                      const struct ahci_segment *segments, u32 segment_count, int writing,
+                      const u8 packet[AHCI_PACKET_BYTES]) {
+  if (!dev || port < 0 || port >= AHCI_MAX_PORTS || segment_count > AHCI_PRDT_ENTRIES ||
+      (segment_count && !segments))
     return -1;
-  u64 physical = (u64)(uintptr_t)buffer;
-  if (bytes && ((physical & 1) || physical > UINT64_MAX - bytes))
-    return -1;
-  if (bytes && !(ahci_read32(dev->abar_virtual, AHCI_CAP) & (1u << 31)) &&
-      physical + bytes > (1ull << 32))
-    return -1;
+  int wide  = (ahci_read32(dev->abar_virtual, AHCI_CAP) & (1u << 31)) != 0;
+  u32 bytes = 0;
+  for (u32 i = 0; i < segment_count; i++) {
+    u64 start = segments[i].physical, length = segments[i].bytes;
+    /* PRD byte counts are even and at most 4 MiB each. */
+    if (!start || (start & 1) || !length || (length & 1) || length > (4u << 20) ||
+        start > UINT64_MAX - length || (!wide && start + length > (1ull << 32)) ||
+        bytes > UINT32_MAX - length)
+      return -1;
+    bytes += (u32)length;
+  }
   struct AHCI_PORT *p = &dev->ports[port];
   spin_lock(&p->io_lock);
   int result = -1;
-  if (!p->is_active || p->signature != AHCI_SIG_SATA)
+  if (!p->is_active || p->signature != (packet ? AHCI_SIG_ATAPI : AHCI_SIG_SATA))
     goto done;
   volatile void *base = ahci_port_base(dev->abar_virtual, port);
   if (ahci_wait_ready(base))
@@ -164,28 +191,35 @@ static int ahci_command(struct AHCI_DEVICE_DATA *dev, int port, u8 command, u64 
   memset(table, 0, sizeof(*table));
   u64 table_physical               = ahci_cmd_table_phys(p, slot);
   header->cfl                      = sizeof(struct FIS_REG_H2D) / sizeof(u32);
+  header->atapi                    = packet ? 1 : 0;
   header->write                    = writing;
-  header->prdt_length              = bytes ? 1 : 0;
+  header->prdt_length              = (u16)segment_count;
   header->command_table_base       = (u32)table_physical;
   header->command_table_base_upper = (u32)(table_physical >> 32);
-  if (bytes) {
-    table->prdt[0].data_base       = (u32)(uintptr_t)buffer;
-    table->prdt[0].data_base_upper = (u32)((u64)(uintptr_t)buffer >> 32);
-    table->prdt[0].size            = (bytes - 1) | (1u << 31);
+  for (u32 i = 0; i < segment_count; i++) {
+    table->prdt[i].data_base       = (u32)segments[i].physical;
+    table->prdt[i].data_base_upper = (u32)(segments[i].physical >> 32);
+    table->prdt[i].size            = segments[i].bytes - 1;
   }
   struct FIS_REG_H2D *fis = &table->command_fis;
   fis->fis_type           = FIS_TYPE_REG_H2D;
   fis->c                  = 1;
   fis->command            = command;
-  fis->device             = 1u << 6;
-  fis->lba0               = (u8)lba;
-  fis->lba1               = (u8)(lba >> 8);
-  fis->lba2               = (u8)(lba >> 16);
-  fis->lba3               = (u8)(lba >> 24);
-  fis->lba4               = (u8)(lba >> 32);
-  fis->lba5               = (u8)(lba >> 40);
-  fis->countl             = (u8)count;
-  fis->counth             = (u8)(count >> 8);
+  if (packet) {
+    /* PACKET with the DMA bit: the CDB says what moves, the PRDT where. */
+    fis->featurel = 1;
+    memcpy(table->acmd, packet, AHCI_PACKET_BYTES);
+  } else {
+    fis->device = 1u << 6;
+    fis->lba0   = (u8)lba;
+    fis->lba1   = (u8)(lba >> 8);
+    fis->lba2   = (u8)(lba >> 16);
+    fis->lba3   = (u8)(lba >> 24);
+    fis->lba4   = (u8)(lba >> 32);
+    fis->lba5   = (u8)(lba >> 40);
+    fis->countl = (u8)count;
+    fis->counth = (u8)(count >> 8);
+  }
   __atomic_thread_fence(__ATOMIC_RELEASE);
   ahci_write32(base, AHCI_PORT_PxCI, 1u << slot);
   for (u32 spins = 0; spins < AHCI_SPIN_LIMIT; spins++) {
@@ -194,7 +228,8 @@ static int ahci_command(struct AHCI_DEVICE_DATA *dev, int port, u8 command, u64 
       goto failed;
     if (!(active & (1u << slot))) {
       __atomic_thread_fence(__ATOMIC_ACQUIRE);
-      if ((ahci_read32(base, AHCI_PORT_PxTFD) & AHCI_PxTFD_STS_ERR) || header->prdbc != bytes)
+      if ((ahci_read32(base, AHCI_PORT_PxTFD) & AHCI_PxTFD_STS_ERR) ||
+          (!packet && header->prdbc != bytes))
         goto failed;
       result = 0;
       goto done;
@@ -202,7 +237,6 @@ static int ahci_command(struct AHCI_DEVICE_DATA *dev, int port, u8 command, u64 
     ahci_pause();
   }
 failed:
-  p->is_active = 0;
   if (ahci_port_stop(base)) {
     /* An unquiesced DMA engine cannot safely return to a caller that will
      * free the buffer. Fail-stop rather than permit arbitrary corruption. */
@@ -210,9 +244,27 @@ failed:
     for (;;)
       __asm__ volatile("cli; hlt");
   }
+  if (!packet || ahci_port_recover(dev, base) != 0)
+    p->is_active = 0;
 done:
   spin_unlock(&p->io_lock);
   return result;
+}
+
+static int ahci_command(struct AHCI_DEVICE_DATA *dev, int port, u8 command, u64 lba, u32 count,
+                        void *buffer, u32 bytes, int writing) {
+  /* Disk commands carry one physically contiguous buffer. */
+  if (bytes && !buffer)
+    return -1;
+  struct ahci_segment segment = {.physical = (u64)(uintptr_t)buffer, .bytes = bytes};
+  return ahci_issue(dev, port, command, lba, count, &segment, bytes ? 1 : 0, writing, 0);
+}
+
+int ahci_packet(struct AHCI_DEVICE_DATA *dev, int port, const u8 packet[AHCI_PACKET_BYTES],
+                const struct ahci_segment *segments, u32 segment_count) {
+  if (!packet)
+    return -1;
+  return ahci_issue(dev, port, 0xA0, 0, 0, segments, segment_count, 0, packet);
 }
 
 static int sector_command(struct AHCI_DEVICE_DATA *dev, int port, u64 lba, u32 count, void *buffer,
@@ -358,10 +410,10 @@ static int ahci_port_changed(struct AHCI_DEVICE_DATA *controller, int port) {
         return 0;
       }
 
-      // Only publish SATA disks, not ATAPI CD-ROMs.
-      if (p->signature == AHCI_SIG_SATA) {
+      /* Disks publish as ahciN, ATAPI drives as cdN (optical.h). */
+      if (p->signature == AHCI_SIG_SATA || p->signature == AHCI_SIG_ATAPI) {
         if (storage_publish_ahci_port(controller, port) != 0) {
-          log_write_hex("AHCI: Failed to publish disk", port, KERNEL, LOG_WARN);
+          log_write_hex("AHCI: Failed to publish device", port, KERNEL, LOG_WARN);
           return 0;
         }
       }

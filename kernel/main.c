@@ -20,6 +20,7 @@
 #include <drivers/network/eth/e1000/e1000.h>
 #include <drivers/sound/sb16.h>
 #include <drivers/storage/ahci.h>
+#include <drivers/storage/ide.h>
 #include <drivers/video/nvidia/nvidia.h>
 #include <fs/rootfs.h>
 #include <input/keyboard.h>
@@ -146,6 +147,7 @@ static void devices_init(void) {
   driver_register(&virtio_console_driver);
   usb_init();
   driver_register(&ahci_driver);
+  driver_register(&ide_driver);
 }
 
 static void filesystem_init(u64 mb2_addr) {
