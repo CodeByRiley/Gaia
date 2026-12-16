@@ -35,7 +35,9 @@
 #include <sched/sched.h>
 #include <sched/smp.h>
 #include <stdint.h>
+#include <utilities/errno.h>
 #include <utilities/log.h>
+#include <utilities/panic.h>
 
 extern u64 *kernel_pml4;
 static u8 bsp_syscall_kstack[16384] ALIGNED(16);
@@ -153,8 +155,11 @@ static void filesystem_init(u64 mb2_addr) {
     framebuffer_present();
 
     log_write("PANIC: Unable to mount any root filesystem!", KERNEL, LOG_ERROR);
-    for (;;)
-      __asm__ volatile("hlt");
+
+    /* The panic screen names the failure; a bare halt left a coloured
+     * framebuffer and the reason only on serial. rootfs logged why each
+     * candidate was rejected just before this. */
+    panic("no viable root filesystem: no installed disk volume and no usable ramdisk");
   }
   // Present green on successful mount
   framebuffer_clear(0x0000FF00);
@@ -193,6 +198,9 @@ static void late_init(void) {
  * blank kernel console, undershooting puts a second shell on the kernel
  * channel next to the one heimdall just opened. */
 #define WM_REGISTER_GRACE_TICKS 300
+/* Consecutive fallback-shell load failures, with no window manager, before
+ * the boot is declared unrecoverable. With the back-off this is ~25 s. */
+#define SHELL_LAUNCH_ATTEMPTS 8
 
 /* Boot the userspace world, then supervise it.
  *
@@ -229,11 +237,32 @@ static void init_task_entry(void) {
   for (int i = 0; i < WM_REGISTER_GRACE_TICKS && msg_input_owner() == 0; i++)
     task_sleep_ticks(1);
 
+  /* A shell that exits is restarted for as long as it keeps starting. One
+   * that cannot even be loaded is retried with a growing delay, since memory
+   * may come back; but with no window manager either, nothing can ever give
+   * the user a prompt, and after SHELL_LAUNCH_ATTEMPTS straight failures that
+   * is reported on the panic screen instead of looping silently forever. */
+  int launch_failures = 0;
   for (;;) {
     if (msg_input_owner() == 0) {
       char *sh_argv[] = {(char *)"sh", NULL};
-      long code       = process_exec("/system/bin/sh.elf", sh_argv);
-      log_write_hex("fallback shell exited code =", (u64)code, USER, LOG_INFO);
+      long launch     = 0;
+      long code       = process_exec_report("/system/bin/sh.elf", sh_argv, &launch);
+      if (launch == 0) {
+        launch_failures = 0;
+        log_write_hex("fallback shell exited code =", (u64)code, USER, LOG_INFO);
+      } else {
+        launch_failures++;
+        log_write_string(
+            "fallback shell could not start:", kernel_errno_string((int)launch), USER, LOG_ERROR);
+        if (launch_failures >= SHELL_LAUNCH_ATTEMPTS && msg_input_owner() == 0)
+          panicf("userspace cannot start: /system/bin/sh.elf failed to load %d times (%s) "
+                 "and no window manager is running",
+                 launch_failures,
+                 kernel_errno_string((int)launch));
+        task_sleep_ticks(50u << (launch_failures < 5 ? launch_failures : 5));
+        continue;
+      }
     }
     task_sleep_ticks(50);
   }

@@ -489,13 +489,15 @@ static int load_request_image(struct spawn_request *req, struct loaded_image *im
   char *argv[ARGV_MAX];
   for (int i = 0; i < req->argc; i++)
     argv[i] = req->args[i];
-  return load_image(req->path, req->argc, argv, 0, 0, &req->cancelled, image) == 0 ? 0 : -1;
+  return load_image(req->path, req->argc, argv, 0, 0, &req->cancelled, image);
 }
 
+/* The child's pid, or the negative errno the load failed with. */
 static int spawn_request_now(struct spawn_request *req) {
   struct loaded_image image;
-  if (load_request_image(req, &image) != 0)
-    return -1;
+  int error = load_request_image(req, &image);
+  if (error != 0)
+    return error < 0 ? error : -ENOEXEC;
 
   struct task *parent = task_current();
   struct task *child  = task_reserve_user(parent ? parent->pid : 0);
@@ -513,7 +515,7 @@ static int spawn_request_now(struct spawn_request *req) {
   if (!child) {
     pe_process_free(image.pe_process);
     free_user_pml4(image.pml4);
-    return -1;
+    return -ENOMEM;
   }
   set_process_name(child, req->path);
   return child->pid;
@@ -569,13 +571,25 @@ static void loader_worker(void) {
 }
 
 long process_exec(const char *path, char *const argv[]) {
+  return process_exec_report(path, argv, 0);
+}
+
+long process_exec_report(const char *path, char *const argv[], long *launch_error) {
+  if (launch_error)
+    *launch_error = 0;
   struct spawn_request *req = snapshot_request(path, argv);
-  if (!req)
+  if (!req) {
+    if (launch_error)
+      *launch_error = -ENOMEM;
     return -1;
+  }
   int child_pid = spawn_request_now(req);
   kfree(req);
-  if (child_pid < 0)
+  if (child_pid < 0) {
+    if (launch_error)
+      *launch_error = child_pid;
     return -1;
+  }
   log_write_hex("process_exec: created process id", (u64)child_pid, USER, LOG_INFO);
 
   task_block(child_pid);

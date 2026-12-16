@@ -49,6 +49,11 @@ int user_stack_alloc_in(u64 *pml4);
 
 /* Synchronous exec: blocks until the child exits and returns its code. */
 long process_exec(const char *path, char *const argv[]);
+/* process_exec that also says whether the child ever started: *launch_error
+ * is 0 once it ran, or the negative errno its load failed with (ENOENT,
+ * ENOEXEC, ENOMEM, ...), so a caller can tell "could not start" from "exited
+ * with -1". launch_error may be NULL. */
+long process_exec_report(const char *path, char *const argv[], long *launch_error);
 
 /* The loading half of execve(2), for the calling task. Builds `path` with
  * the given argument and environment vectors (kernel copies) into a fresh
