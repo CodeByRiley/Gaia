@@ -37,7 +37,21 @@ linker_script   := boot/x86_64/linker.ld
 iso_dir         := boot/x86_64/iso
 kernel_bin      := dist/x86_64/kernel.bin
 ROOTFS_TYPE     ?= fat
+# The full distribution in one volume: an installable root (make disk-image),
+# and the RAM module of a monolithic ISO.
 disk_img        := build/disk-$(ROOTFS_TYPE).img
+# A streamed live ISO splits it (tools/create_disk.sh, GAIA_IMAGE_PART): the
+# essential image GRUB loads into RAM, and the extended image the kernel
+# mounts read-only from the boot medium (kernel/fs/livemedia.h).
+essential_img   := build/rootfs-$(ROOTFS_TYPE).img
+extended_img    := build/extended.img
+# What build-x86_64 puts on the ISO:
+#   streamed    essential image in RAM, extended image on the medium (default)
+#   minimal     essential image only: a recovery/live ISO without the toolchain,
+#               optional programs or media
+#   monolithic  the whole distribution as the RAM module (the old layout; it
+#               needs as much RAM as the distribution is large)
+ISO_LAYOUT      ?= streamed
 USERSPACE_CLEAN ?= 0
 BUILD_DOOM      ?= 0
 BUILD_NETSURF   ?= 0
@@ -145,6 +159,20 @@ $(disk_img): userspace tools/create_disk.sh $(rootfs_payload_files) | $(kernel_b
 	@test -s "$@"
 	@echo "Disk Image Finished"
 
+$(essential_img): userspace tools/create_disk.sh $(rootfs_payload_files) | $(kernel_bin)
+	@mkdir -p $(dir $@)
+	@$(call run_linux,IMG=$@ GAIA_ROOTFS_TYPE=$(ROOTFS_TYPE) GAIA_IMAGE_PART=essential bash tools/create_disk.sh)
+	@test -s "$@"
+
+$(extended_img): userspace tools/create_disk.sh $(rootfs_payload_files) | $(kernel_bin)
+	@mkdir -p $(dir $@)
+	@$(call run_linux,IMG=$@ GAIA_IMAGE_PART=extended bash tools/create_disk.sh)
+	@test -s "$@"
+
+# The full disk installation image: every file, one writable volume.
+.PHONY: disk-image
+disk-image: $(disk_img)
+
 # --- Kernel Symbol Table (Two-pass link) -----------------------------
 # Link once to generate symbols, then relink with the generated table.
 kernel_nosyms_elf := build/kernel_nosyms.elf
@@ -180,8 +208,18 @@ $(kernel_bin): $(kernel_object_files) $(symtab_gen_obj) $(linker_script)
 	@echo "==> Finished $@"
 
 .PHONY: build-x86_64
+ifeq ($(ISO_LAYOUT),streamed)
+build-x86_64: $(kernel_bin) $(essential_img) $(extended_img)
+	$(call run_linux,DISK_IMAGE=$(essential_img) EXTENDED_IMAGE=$(extended_img) bash tools/build_iso.sh)
+else ifeq ($(ISO_LAYOUT),minimal)
+build-x86_64: $(kernel_bin) $(essential_img)
+	$(call run_linux,DISK_IMAGE=$(essential_img) bash tools/build_iso.sh)
+else ifeq ($(ISO_LAYOUT),monolithic)
 build-x86_64: $(kernel_bin) $(disk_img)
 	$(call run_linux,DISK_IMAGE=$(disk_img) bash tools/build_iso.sh)
+else
+$(error ISO_LAYOUT must be streamed, minimal or monolithic, not '$(ISO_LAYOUT)')
+endif
 
 # --- host + QEMU regression suites -------------------------------------
 HOST_CC ?= gcc
@@ -487,6 +525,7 @@ test-heavy: test-host test-qemu-heavy
 clean_paths := build dist \
 	$(iso_dir)/boot/kernel.bin \
 	$(iso_dir)/boot/disk.img \
+	$(iso_dir)/boot/rootfs.img \
 	$(iso_dir)/boot/grub/eltorito.img \
 	$(iso_dir)/boot/grub/efi.img \
 	$(iso_dir)/EFI

@@ -173,6 +173,8 @@ static void hhdm_extend(u64t highest_physical) {
   write_cr3(cr3); /* flush cached translations */
 }
 
+static void pmm_report(u64t mb2_addr, u64t usable_bytes, u64t reserved_bytes);
+
 /* Parse the MB2 mmap, place + populate the bitmap, then reserve regions
  * the kernel + bootloader still need. Halts on any unrecoverable error
  * (no usable RAM, no place to put the bitmap). */
@@ -188,11 +190,14 @@ void pmm_init(u64t mb2_addr) {
    * can report real RAM separately from bitmap span. */
   u64t highest_usable_addr = 0;
   u64t usable_bytes        = 0;
+  u64t reserved_bytes      = 0;
   u8t *end                 = (u8t *)mmap + mmap->size;
   for (struct MB2_MMAP_ENTRY *e = mmap->entries; (u8t *)e < end;
        e                        = (struct MB2_MMAP_ENTRY *)((u8t *)e + mmap->entry_size)) {
-    if (e->type != 1)
+    if (e->type != 1) {
+      reserved_bytes += e->len;
       continue;
+    }
     u64t top = e->base + e->len;
     if (top > highest_usable_addr)
       highest_usable_addr = top;
@@ -283,9 +288,51 @@ void pmm_init(u64t mb2_addr) {
   /* The direct map covers RAM. Reserved PCI/MMIO windows may live far above
    * RAM and are mapped explicitly by their owning drivers instead. */
   hhdm_extend(highest_usable_addr);
-  log_write_hex("PMM: total frames =", bitmap_frames, KERNEL, LOG_INFO);
-  log_write_hex("PMM: usable frames=", usable_frames, KERNEL, LOG_INFO);
-  log_write_hex("PMM: used frames  =", used_frames, KERNEL, LOG_INFO);
+  pmm_report(mb2_addr, usable_bytes, reserved_bytes);
+}
+
+/* Free frames in the bitmap below `limit_frame`. */
+static u64t free_below(u64t limit_frame) {
+  u64t count = 0;
+  for (u64t f = 0; f < limit_frame && f < bitmap_frames; f++)
+    if (!bitmap_test(f))
+      count++;
+  return count;
+}
+
+/* Say where the memory went, in the units a person compares against the VM
+ * setting. The bitmap spans address space up to the highest usable byte,
+ * holes included, so its size is reported apart from the RAM it describes. */
+static void pmm_report(u64t mb2_addr, u64t usable_bytes, u64t reserved_bytes) {
+  u64t kernel_bytes = (uintptr_t)_kernel_phys_end - (uintptr_t)_kernel_phys_start;
+  u64t module_bytes = 0;
+  log_write_fmt(KERNEL, LOG_INFO,
+                "PMM: usable RAM %llu MiB, firmware-reserved ranges %llu MiB, bitmap spans "
+                "%llu MiB of address space (%llu frames)",
+                usable_bytes >> 20, reserved_bytes >> 20, (bitmap_frames * FRAME_SIZE) >> 20,
+                bitmap_frames);
+  log_write_fmt(KERNEL, LOG_INFO, "PMM: kernel image %llu KiB", kernel_bytes >> 10);
+  u8t *p = (u8t *)phys_to_virt(mb2_addr) + 8;
+  for (;;) {
+    struct MB2_TAG *t = (struct MB2_TAG *)p;
+    if (t->type == MULTIBOOT_TAG_END)
+      break;
+    if (t->type == MULTIBOOT_TAG_MODULE) {
+      struct MB2_TAG_MODULE *m = (struct MB2_TAG_MODULE *)t;
+      u64t bytes               = m->mod_end - m->mod_start;
+      module_bytes += bytes;
+      log_write_fmt(KERNEL, LOG_INFO, "PMM: module \"%s\" %llu KiB at %llx", m->cmdline,
+                    bytes >> 10, (u64t)m->mod_start);
+    }
+    p += (t->size + 7) & ~7;
+  }
+  u64t free_frames = bitmap_frames - used_frames;
+  u64t isa_free    = free_below(PMM_GENERAL_ALLOC_BASE / FRAME_SIZE);
+  log_write_fmt(KERNEL, LOG_INFO,
+                "PMM: modules %llu KiB; %llu frames free (%llu MiB), %llu MiB for general "
+                "allocation, %llu KiB kept below 1 MiB for ISA DMA",
+                module_bytes >> 10, free_frames, (free_frames * FRAME_SIZE) >> 20,
+                ((free_frames - isa_free) * FRAME_SIZE) >> 20, (isa_free * FRAME_SIZE) >> 10);
 }
 #endif
 
@@ -411,6 +458,24 @@ void pmm_free_frame(u64t frame) {
   }
 }
 
+/* Return a boot-time reservation (a Multiboot2 module) to the allocator.
+ * Rounds inward, as mark_region_free does, because the frames at either end
+ * may be shared with whatever GRUB placed next to it. Only frames inside the
+ * firmware's usable RAM are released. Returns the number of frames freed. */
+u64t pmm_release_region(u64t base, u64t length) {
+  if (!length || base > UINT64_MAX - length)
+    return 0;
+  u64t before = used_frames;
+  u64t start  = (base + FRAME_SIZE - 1) / FRAME_SIZE;
+  u64t end    = (base + length) / FRAME_SIZE;
+  if (start < PMM_GENERAL_ALLOC_BASE / FRAME_SIZE)
+    start = PMM_GENERAL_ALLOC_BASE / FRAME_SIZE;
+  for (u64t f = start; f < end && f < bitmap_frames; f++)
+    pmm_free_frame(f * FRAME_SIZE);
+  return before - used_frames;
+}
+
+u64t pmm_free_frames(void) { return bitmap_frames - used_frames; }
 u64t pmm_total_frames(void) { return bitmap_frames; }
 u64t pmm_usable_frames(void) { return usable_frames; }
 u64t pmm_used_frames(void) { return used_frames; }

@@ -112,8 +112,28 @@ Build and boot the same payload as ext2 with:
 mingw32-make ROOTFS_TYPE=ext2 build-x86_64
 ```
 
-That produces `build/disk-ext2.img`. The selected image is always packaged
-inside the ISO as `/boot/disk.img`, so the GRUB configuration is unchanged.
+The ISO comes in three layouts, chosen with `ISO_LAYOUT`:
+
+| `ISO_LAYOUT` | In RAM (Multiboot2 module) | On the medium only | Images |
+| --- | --- | --- | --- |
+| `streamed` (default) | essential image | extended image, mounted read-only under `/` | `build/rootfs-$(ROOTFS_TYPE).img`, `build/extended.img` |
+| `minimal` | essential image | nothing: a recovery ISO without the toolchain or media | `build/rootfs-$(ROOTFS_TYPE).img` |
+| `monolithic` | the whole distribution (the old layout) | nothing | `build/disk-$(ROOTFS_TYPE).img` |
+
+`GAIA_IMAGE_PART=essential|extended|all` tells `create_disk.sh` which half to
+build. Essential is every binary the userspace build graph produces, plus
+`/etc`, fonts, icons, the wallpaper and `readme.txt`; extended is the rest of
+`rootfs/` (GCC, binutils, headers, libraries, games, music, other resources).
+`mingw32-make disk-image` builds the full installable volume
+(`build/disk-$(ROOTFS_TYPE).img`) for an installed FAT or ext2 root.
+
+The RAM module is always `/boot/rootfs.img` on the ISO. A streamed ISO also
+carries `/boot/extended.img` and a fresh media id that `build_iso.sh` writes
+into the ISO volume set and onto the kernel command line as `live=<id>`, so
+the kernel can find its own disc after GRUB hands over (see
+`kernel/fs/README.md`, "Live media and the root underlay"). If the medium or
+the extended image is missing, Gaia boots the essential environment and says
+why in the log.
 
 `tools/build_iso.sh` then populates the ISO staging directory under `boot/x86_64/iso/`. It creates both a legacy BIOS GRUB image and a removable-media `EFI/BOOT/BOOTX64.EFI`, packs the EFI loader into a FAT El Torito image, and uses `xorriso` to package one dual-firmware ISO:
 
@@ -148,11 +168,13 @@ The main generated files are:
 ```text
 dist/x86_64/kernel.bin   linked kernel
 dist/x86_64/kernel.iso   bootable GRUB ISO
-build/disk-fat.img       default FAT32 root filesystem
-build/disk-ext2.img      optional ext2 root filesystem
+build/rootfs-fat.img     essential image (RAM module of streamed/minimal ISOs)
+build/extended.img       extended image (streamed ISOs, read from the medium)
+build/disk-fat.img       full FAT32 root filesystem (disk-image, monolithic)
+build/disk-ext2.img      optional full ext2 root filesystem
 ```
 
-`build-x86_64` also stages the kernel, disk image, BIOS El Torito image, EFI El Torito image, and `BOOTX64.EFI` under `boot/x86_64/iso/`. The `clean` target removes those generated copies as well.
+`build_iso.sh` assembles the ISO tree in a temporary directory from the template in `boot/x86_64/iso/` and removes it afterwards, and prints the size of the RAM module, the extended image and the ISO.
 
 `tools/build.bat` wraps the normal build. `tools/run.sh` provides a smaller Bash/QEMU launcher for environments where the Windows launcher is not suitable.
 

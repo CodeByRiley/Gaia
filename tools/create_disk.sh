@@ -11,8 +11,31 @@ cd "$(dirname "$0")/.."
 # ===========================================================================
 ROOTFS_TYPE="${GAIA_ROOTFS_TYPE:-fat}"    # fat | ext2
 IMG="${IMG:-build/disk.img}"
+# Which part of the distribution goes into this image:
+#   all        everything: an installable root, or a monolithic live ramdisk
+#   essential  what boots to the desktop and a recovery shell; the streamed
+#              live ISO loads this into RAM as the Multiboot2 rootfs module
+#   extended   the rest (toolchain, optional programs, media): a read-only
+#              FAT image the live kernel mounts from the boot medium and
+#              layers under the root (kernel/fs/livemedia.h)
+# See part_of() below for which file lands where.
+PART="${GAIA_IMAGE_PART:-all}"
+case "$PART" in
+    all)       default_slack=32 ;;
+    # Free space on the essential image is the live session's writable
+    # scratch space, and every byte of it is resident RAM.
+    essential) default_slack=16 ;;
+    # Read-only on the medium: only a little room for FAT's own structures.
+    extended)  default_slack=8 ;;
+    *)
+        echo "create_disk: GAIA_IMAGE_PART must be all, essential or extended" >&2
+        exit 1
+        ;;
+esac
+# The extended image is mounted by FAT only (read-only, no ext2 path).
+[[ "$PART" == extended ]] && ROOTFS_TYPE=fat
 MIN_SIZE=64
-SLACK_MIB="${SLACK_MIB:-32}"              # reserved headroom on top of payload (was 32)
+SLACK_MIB="${SLACK_MIB:-$default_slack}"  # reserved headroom on top of payload
 STRIP_BINS="${STRIP_BINS:-1}"             # strip ELF executables — biggest size win
 STRIP_LIBS="${STRIP_LIBS:-1}"             # strip debug info from .a / .o (keeps symbols)
 VERBOSE="${VERBOSE:-0}"                   # set to 1 for a per-directory size breakdown
@@ -166,6 +189,8 @@ map_target() {
     esac
 }
 
+# The build graph's /system/bin programs, which stay resident (part_of).
+declare -A essential_bins=()
 while IFS= read -r host_path; do
     host_path="${host_path%$'\r'}"
     [[ -z "$host_path" ]] && continue
@@ -174,8 +199,30 @@ while IFS= read -r host_path; do
         exit 1
     }
     [[ -f "$host_path" ]] || { echo "missing registered binary: $host_path" >&2; exit 1; }
+    [[ "$destination" == system/bin/* ]] && essential_bins["$destination"]=1
     payloads+=("$host_path::$destination")
 done < "$target_list"
+
+# Which image a staged destination belongs to. The essential set is what the
+# kernel and init start without the extended layer (init_task_entry: netd,
+# heimdall, sh) plus everything heimdall loads while drawing the desktop:
+# fonts, icons, wallpaper. The build graph's own /system/bin programs (shell,
+# storage, mount and network tools) are small and are what a recovery
+# session needs, so all of them stay resident. Everything else is either
+# development (toolchain binaries, headers, libraries, libexec, share),
+# optional (usr/bin programs, the PE shims they need, HolyD samples, NetSurf
+# resources), media, or firmware that nvidia_driver_late_init loads after
+# the extended layer is mounted.
+part_of() {
+    case "$1" in
+        system/bin/*)
+            [[ -n "${essential_bins[$1]:-}" ]] && echo essential || echo extended ;;
+        system/fonts/*|system/icons/*|system/wallpaper.bmp|etc/*|readme.txt)
+            echo essential ;;
+        *)
+            echo extended ;;
+    esac
+}
 
 # Fold in optional payloads that exist on disk.
 for entry in "${optional_payloads[@]}"; do
@@ -194,6 +241,7 @@ trap 'rm -rf -- "$staging"' EXIT
 for entry in "${payloads[@]}"; do
     source="${entry%%::*}"
     dest="${entry##*::}"
+    [[ "$PART" == all || "$(part_of "$dest")" == "$PART" ]] || continue
     [[ -f "$source" ]] || { echo "missing rootfs payload: $source" >&2; exit 1; }
     mkdir -p "$staging/$(dirname "$dest")"
     cp "$source" "$staging/$dest"
@@ -265,15 +313,26 @@ fi
 if [[ -z "${DISK_SIZE_MIB:-}" ]]; then
     mib=$((1024 * 1024))
     slack_bytes=$((SLACK_MIB * mib))
+    # Thousands of small headers and libraries each round up to a cluster,
+    # and the FATs themselves grow with the volume: give the extended image
+    # room in proportion rather than a fixed few MiB.
+    [[ "$PART" == extended ]] && slack_bytes=$((slack_bytes + payload_bytes / 16))
     DISK_SIZE_MIB=$(((payload_bytes + slack_bytes + mib - 1) / mib))
     # FAT32 is only FAT32 above 65525 clusters — below that the driver reads
     # the geometry as FAT16 and refuses the volume, because a real FAT16 needs
     # the fixed root table this image would not have. At one 512-byte sector
-    # per cluster that floor is 32 MiB; 64 gives room.
-    ((DISK_SIZE_MIB < MIN_SIZE)) && DISK_SIZE_MIB=$MIN_SIZE
+    # per cluster that floor is 32 MiB; 64 gives room. The essential image is
+    # resident RAM, so rather than pad it to that floor it becomes a genuine
+    # FAT16 volume (fixed root table and all), which the driver mounts too.
+    if [[ "$PART" == essential && "$ROOTFS_TYPE" == fat ]] && ((DISK_SIZE_MIB < MIN_SIZE)); then
+        FAT_BITS=16
+        ((DISK_SIZE_MIB < 16)) && DISK_SIZE_MIB=16
+    fi
+    ((DISK_SIZE_MIB < MIN_SIZE)) && [[ "${FAT_BITS:-32}" == 32 ]] && DISK_SIZE_MIB=$MIN_SIZE
 fi
+FAT_BITS="${FAT_BITS:-32}"
 
-echo "create_disk: payload ~${payload_mib} MiB -> image ${DISK_SIZE_MIB} MiB ($ROOTFS_TYPE)"
+echo "create_disk: $PART payload ~${payload_mib} MiB -> image ${DISK_SIZE_MIB} MiB ($ROOTFS_TYPE)"
 
 # ===========================================================================
 # Create the image
@@ -308,10 +367,35 @@ if [[ "$ROOTFS_TYPE" == "ext2" ]]; then
     exit 0
 fi
 
-# --- FAT32 ---
+# --- FAT ---
 # -s 1 keeps one sector per cluster so the cluster count stays well clear
 # of the FAT32 floor no matter how small the payload set gets.
-mkfs.fat -F 32 -s 1 "$IMG" >/dev/null
+#
+# The extended image is read straight off an optical drive instead, where
+# every cluster boundary costs a FAT lookup: with 512-byte clusters a native
+# gcc compile took 259 s under QEMU TCG, with 4 KiB ones 34 s. So it always
+# gets clusters of at least 4 KiB, and the FAT type follows from the cluster
+# count: FAT32 needs more than 65525 of them (300 MiB at 4 KiB), and FAT16
+# holds at most 65524 (255 MiB at 4 KiB, 511 MiB at 8 KiB).
+cluster_sectors=1
+if [[ "$PART" == extended ]]; then
+    if ((DISK_SIZE_MIB >= 300)); then
+        FAT_BITS=32 cluster_sectors=8
+    elif ((DISK_SIZE_MIB <= 255)); then
+        FAT_BITS=16 cluster_sectors=8
+    else
+        FAT_BITS=16 cluster_sectors=16
+    fi
+fi
+if [[ "$FAT_BITS" == 16 ]]; then
+    if [[ "$PART" == extended ]]; then
+        mkfs.fat -F 16 -s "$cluster_sectors" "$IMG" >/dev/null
+    else
+        mkfs.fat -F 16 "$IMG" >/dev/null
+    fi
+else
+    mkfs.fat -F 32 -s "$cluster_sectors" "$IMG" >/dev/null
+fi
 
 # Copy the staged tree one top-level entry at a time. Each `mcopy -s`
 # recurses internally, so this is dramatically faster than calling mcopy
@@ -322,9 +406,18 @@ for item in "$staging"/*; do
     mcopy -i "$IMG" -s "$item" "::$base"
 done
 
+# mcopy can stop short (a full volume) without failing the loop; count what
+# landed against what was staged, so an incomplete image is never shipped.
+staged_files="$(find "$staging" -type f | wc -l)"
+copied_files="$(mdir -/ -b -i "$IMG" :: | grep -vc '/$' || true)"
+if [[ "$staged_files" != "$copied_files" ]]; then
+    echo "create_disk: only $copied_files of $staged_files files reached $IMG" >&2
+    exit 1
+fi
+
 # Guarantee reserved empty directories exist (mcopy may skip empties).
 for fat_dir in bin mnt usr usr/bin usr/local usr/local/bin; do
     mdir -i "$IMG" "::$fat_dir" >/dev/null 2>&1 || mmd -i "$IMG" "::$fat_dir"
 done
 
-echo "$IMG created (${DISK_SIZE_MIB} MiB FAT32)"
+echo "$IMG created (${DISK_SIZE_MIB} MiB FAT$FAT_BITS, $PART)"

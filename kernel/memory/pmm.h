@@ -31,7 +31,13 @@ void pmm_free_frame(u64 frame);
 /* Release a run obtained from pmm_alloc_contiguous_below. */
 void pmm_free_contiguous(u64 frame, u64 num_frames);
 
-/* Counters for diagnostics. */
+/* Give back frames reserved at boot (a Multiboot2 module nothing uses any
+ * more). The caller guarantees no reference remains. Returns frames freed. */
+u64 pmm_release_region(u64 base, u64 length);
+
+/* Counters for diagnostics. Total is the bitmap's span, holes included;
+ * usable is RAM the firmware reported; free is what can still be allocated. */
+u64 pmm_free_frames(void);
 u64 pmm_total_frames(void);
 u64 pmm_usable_frames(void);
 u64 pmm_used_frames(void);

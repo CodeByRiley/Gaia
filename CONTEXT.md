@@ -67,8 +67,22 @@ today, AHCI and USB mass storage. Buffers are ordinary virtual addresses; the
 transport owns DMA. Both filesystems mount through it, so any filesystem can
 be read from any transport.
 
-**Transport** , what carries sectors to a device (AHCI, USB BOT/SCSI). Distinct
-from the filesystem that interprets them.
+**Transport** , what carries sectors to a device (AHCI, legacy IDE, USB
+BOT/SCSI). Distinct from the filesystem that interprets them.
+
+**Optical drive** , an ATAPI device (`cdN`) published as a read-only block
+device by `kernel/drivers/storage/optical.c`, whatever controller carries
+its packets.
+
+**Live medium** , the disc or stick a streamed ISO was booted from, identified
+by the `live=<id>` command-line option matching its ISO volume set, never by
+position. Its `/boot/extended.img` holds everything not in the essential RAM
+image.
+
+**Underlay** , the read-only extended image layered beneath the root mount
+(`vfs_set_underlay`). A miss on `/` falls through to it at the same path;
+names it alone holds cannot be changed (`EROFS`). Not a general overlay: no
+copy-up, no whiteouts, root mount only.
 
 ## USB
 
@@ -90,13 +104,16 @@ The match is deliberately narrow because there is no HID report parser.
 **Root search** , the boot-time pairing of transports with filesystems in
 `kernel/fs/rootfs.c`. Not a fixed order of special cases: it walks the devices
 the drivers found and offers each to every registered filesystem until one
-recognises the volume. The Multiboot ramdisk is the fallback, not the first
-choice, so a machine with a formatted disk boots from the disk.
+recognises the volume, and keeps it only if it holds a Gaia installation
+(`/system/bin/sh.elf` or `heimdall.elf` as ELF). The Multiboot ramdisk comes
+next, so a machine with an installed disk boots from the disk and an empty
+data disk never displaces a good ISO. `root=` overrides all of this.
 
 **Write-through** , FAT's persistence model: every changed sector is written to
 the device as it changes, rather than being tracked and written later. ext2
-instead marks blocks dirty and writes them at sync. Both cache the whole
-volume in RAM.
+instead marks blocks dirty and writes them at sync. FAT keeps only a fixed
+64 KiB sector cache per volume; ext2 loads pages of its volume on first touch
+and keeps them until unmount.
 
 ## Display
 

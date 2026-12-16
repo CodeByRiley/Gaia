@@ -182,6 +182,61 @@ symlinks and files above 4 GiB are not supported. Unsupported inodes are
 refused rather than exposed as ordinary writable files. Use disposable images
 until wider corruption/fault and hardware testing is available.
 
+## Live media and the root underlay
+
+A live boot splits the system in two. GRUB loads only the essential image
+(`/boot/rootfs.img`, the Multiboot2 "rootfs" module: shell, heimdall, netd,
+storage tools, config, fonts, icons, wallpaper) into RAM. Everything else
+(GCC, binutils, headers, libraries, games, music, late firmware) is in
+`/boot/extended.img`, a FAT image that stays on the boot medium and is read on
+demand. It is never a Multiboot2 module.
+
+`livemedia.c` finds that medium after the GRUB handoff. `build_iso.sh` stamps
+each streamed ISO with a fresh id (`GAIA_<UTC time>_<8 hex>`), written both as
+the ISO volume set identifier and as `live=<id>` on the kernel command line;
+GRUB's UEFI `search` uses a marker file of the same name. The kernel checks
+optical drives first, then whole unpartitioned disks (a USB stick with the
+hybrid ISO written raw), reads each one's primary volume descriptor, and
+takes the first whose volume set matches. "The first CD" is never assumed, so
+a second Gaia disc in another drive is ignored. It then walks ISO9660
+directory records to `/BOOT/EXTENDED.IMG` (a single extent, so at most
+4 GiB; no Rock Ridge, no Joliet needed) and publishes that extent as block
+device `live0`. That is a slice of the medium, flagged as a partition so the
+root search never offers it. FAT mounts it read-only at `/live`, through the
+same bounded 64 KiB cache as any other volume, and `vfs_set_underlay` layers
+it under `/`.
+
+The underlay is a lower layer for misses on the root mount, not an overlay
+filesystem:
+
+- Lookup tries the root volume first; a miss retries the same absolute path
+  on the lower mount. So `/system/bin/gcc` and `/usr/bin/doom` resolve with
+  every path unchanged, and mixed directories such as `/system/bin` keep the
+  essential binaries from RAM while gaining the rest from the disc.
+- Listings merge: the upper entries, then lower entries the upper does not
+  have, then mount children. Upper names win.
+- The lower side is read-only. Creating or removing a name that only the
+  lower layer has returns `EROFS`; `mkdir` over a lower directory returns
+  `EEXIST`. New files in a merged directory go to the upper (RAM) volume.
+  There is no copy-up and no whiteouts, and no rename yet anyway.
+- Only the root mount has an underlay. Unmounting either layer removes it.
+
+A volume whose block device has no `write` (an optical slice) mounts with
+read-only operation tables, so every mutating VFS call gets `EROFS`, and
+`open` refuses write access or `O_TRUNC` with `EROFS` before touching it.
+`statfs` reports no free space without scanning the FAT.
+
+Optical drives are reached through `drivers/storage/optical.c`, which turns
+ATAPI PACKET commands (from AHCI's ATAPI path, or from `ide.c` for the
+legacy PCI IDE controllers that QEMU's `-cdrom` and VirtualBox use) into a
+512-byte block device. Reads are served from a fixed 32 KiB read-ahead
+window per drive. A UNIT ATTENTION or NOT READY/medium-absent sense after
+open detaches the drive for good, so an ejected or swapped disc fails reads
+with `EIO` and the essential environment stays up.
+
+When an installed FAT or ext2 volume wins the root search, none of this
+happens: the module's frames are returned to the PMM instead.
+
 ## USB mass storage
 
 The existing `drivers/usb/storage` files have separate responsibilities:
