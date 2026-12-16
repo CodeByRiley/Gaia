@@ -12,6 +12,7 @@
  * extends across the physical memory-map endpoints before ACPI starts.
  */
 #include <acpi/acpi.h>
+#include <acpi/power.h>
 #include <acpi/pci_mcfg.h>
 #include <boot/multiboot2.h>
 #include <memory/hhdm.h>
@@ -182,6 +183,19 @@ const struct acpi_sdt_header *acpi_find_table(const char signature[4], u32 index
   return 0;
 }
 
+const struct acpi_sdt_header *acpi_table_at(
+    u64 phys, const char signature[4]) {
+  const struct acpi_sdt_header *table = map_sdt(phys);
+
+  if (!table || !sig_eq(table->signature, signature, 4))
+    return NULL;
+
+  if (checksum(table, table->length) != 0)
+    return NULL;
+
+  return table;
+}
+
 int acpi_init(u64 mb2_addr) {
   root_sdt        = 0;
   root_entry_size = 0;
@@ -209,6 +223,8 @@ int acpi_init(u64 mb2_addr) {
     log_write("ACPI: invalid RSDT/XSDT", KERNEL, LOG_ERROR);
     return -1;
   }
+  if (acpi_power_init() != 0)
+    log_write("ACPI: S5 unavailable", KERNEL, LOG_WARN);
 
   const struct acpi_sdt_header *mcfg = acpi_find_table(ACPI_SIG_MCFG, 0);
   if (mcfg) {

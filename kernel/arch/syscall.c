@@ -29,6 +29,7 @@
  * trade-off is "trusted enough to not crash the kernel"; a real OS would
  * do per-page copy-in/copy-out into kernel buffers.
  */
+#include <acpi/power.h>
 #include <arch/gdt.h>
 #include <arch/linux_syscall_names.h>
 #include <arch/percpu.h>
@@ -1220,42 +1221,58 @@ static void delay_seconds(long seconds) {
     __asm__ volatile("hlt");
 }
 
-/* Try several poweroff mechanisms; halt if all fail. */
-static void hw_shutdown(void) {
+/* No longer brute-force the correct poweroff mechanism. */
+static int hw_shutdown(void) {
   log_write("powering off...", KERNEL, LOG_INFO);
+
   if (vfs_sync_all()) {
     log_write("shutdown: filesystem sync failed; refusing poweroff", KERNEL, LOG_ERROR);
-    return;
+    return -EIO;
   }
-  outw(0x604, 0x2000);  /* QEMU >= 2.0 (PIIX ACPI) */
-  outw(0xB004, 0x2000); /* Bochs / old QEMU */
-  outw(0x4004, 0x3400); /* VirtualBox */
-  outw(0x600, 0x34);    /* Cloud Hypervisor */
-  __asm__ volatile("cli");
-  for (;;)
-    __asm__ volatile("hlt");
+
+  return acpi_shutdown();
 }
 
 /* Reboot via 8042, then ACPI reset, then triple fault. */
 static void hw_reboot(void) {
   log_write("rebooting...", KERNEL, LOG_INFO);
+
   if (vfs_sync_all()) {
     log_write("reboot: filesystem sync failed; refusing reset", KERNEL, LOG_ERROR);
     return;
   }
-  /* drain 8042 input buffer */
-  while (inb(0x64) & 0x02) {
-    (void)inb(0x60);
+
+  if (acpi_reboot() != 0)
+    log_write("ACPI: falling back to legacy reset", KERNEL, LOG_WARN);
+
+  /* Wait for the 8042 input buffer to clear. */
+  for (int i = 0; i < 100; i++) {
+    if (!(inb(0x64) & 0x02))
+      break;
+
+    pit_delay_ms(1);
   }
-  outb(0x64, 0xFE);  /* keyboard controller pulse */
-  outb(0xCF9, 0x06); /* PIIX/q35 reset */
-  /* triple-fault: null IDT + INT3 */
+
+  if (!(inb(0x64) & 0x02))
+    outb(0x64, 0xFE);
+
+  pit_delay_ms(100);
+
+  /* Chipset reset. */
+  outb(0xCF9, 0x06);
+
+  pit_delay_ms(100);
+
+  /* Triple fault as a last resort. */
   struct PACKED {
     u16 limit;
     u64 base;
   } idtr = {0, 0};
+
+  __asm__ volatile("cli");
   __asm__ volatile("lidt %0" : : "m"(idtr));
   __asm__ volatile("int3");
+
   for (;;)
     __asm__ volatile("hlt");
 }
@@ -1274,8 +1291,7 @@ static long sys_shutdown(long time, const char *reason) {
     log_write(buf, KERNEL, LOG_INFO);
   }
   delay_seconds(time);
-  hw_shutdown();
-  return -5; /* EIO: sync failed, so poweroff was refused. */
+  return hw_shutdown(); // hw_shutdown returns exit code
 }
 
 static long sys_reboot(long time) {

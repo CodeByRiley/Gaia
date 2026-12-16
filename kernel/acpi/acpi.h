@@ -58,6 +58,10 @@ struct PACKED acpi_madt {
                   /* variable-length entries follow */
 };
 
+/* Retrieve and validate an SDT at a physical address. */
+const struct acpi_sdt_header *acpi_table_at(
+    u64 phys, const char signature[4]);
+
 /* MADT entry types. We only consume LOCAL_APIC; the others are recognised
  * by the walker but skipped. */
 #define MADT_TYPE_LOCAL_APIC 0
