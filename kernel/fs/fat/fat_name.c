@@ -193,7 +193,8 @@ int short_name_exact(const char *name, u32 length, char out[11], u8 *nt_case) {
   return 0;
 }
 
-int short_name_alias(struct fat_dir dir, const char *name, u32 length, char out[11]) {
+int short_name_alias(struct fat_volume *v, struct fat_dir dir, const char *name, u32 length,
+                     char out[11]) {
   u32 base_len, ext_at, ext_len;
   split_extension(name, length, &base_len, &ext_at, &ext_len);
 
@@ -236,7 +237,7 @@ int short_name_alias(struct fat_dir dir, const char *name, u32 length, char out[
     for (u32 i = 0; i < ext_used; i++)
       out[8 + i] = ext[i];
 
-    if (!short_name_taken(dir, out))
+    if (!short_name_taken(v, dir, out))
       return 0;
   }
   return -1;

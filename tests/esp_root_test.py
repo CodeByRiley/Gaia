@@ -15,8 +15,8 @@ a time:
       search has to mount it, find no system hierarchy, and unmount it again
 
 The second case is the one that also proves the unmount path: both volumes are
-FAT and the FAT engine holds one volume at a time, so a root that is released
-incompletely leaves the real root unmountable.
+FAT, and a rejected root that is released incompletely leaves "/" taken, so the
+real root cannot be mounted there.
 
 Requires a built ISO and build/disk-fat.img
 (tools/create_esp_root_image.sh builds the disks). Only copies under

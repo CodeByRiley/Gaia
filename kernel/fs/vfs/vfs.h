@@ -83,6 +83,9 @@ struct vfs_superblock {
   /* Raw maintenance I/O uses this stable transport identity to refuse
    * writes below a mounted filesystem. */
   void *device_context;
+  /* Set by the backend at mount: nothing on this volume can change, so an
+   * open for writing fails with EROFS up front (vfs_file_writable). */
+  int read_only;
 };
 struct vfs_file {
   const struct vfs_mount *mount;

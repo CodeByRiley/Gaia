@@ -185,7 +185,10 @@ static int mount_type(const char *path, const struct vfs_filesystem *type, void 
   int result = attach ? type->attach(super, source) : type->mount(super, source, size);
   if (result || !super->root || super->root->type != VFS_NODE_DIRECTORY) {
     release_super(super);
-    return -EINVAL;
+    /* A backend that has adopted errno says why: ENOMEM or EIO describe this
+     * attempt, not the volume's format, and must not read as "not mine". A
+     * bare -1 still means "did not recognise it". */
+    return result < -1 ? result : -EINVAL;
   }
   strcpy(mount->path, name);
   return 0;

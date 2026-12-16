@@ -355,6 +355,7 @@ test-storage: test-fs $(HOST_TEST_DIR)/usb_storage_test.exe \
 
 .PHONY: test-fs
 test-fs: $(HOST_TEST_DIR)/vfs_test.exe $(HOST_TEST_DIR)/fat_directory_test.exe \
+		$(HOST_TEST_DIR)/fat_device_test.exe \
 		$(HOST_TEST_DIR)/vfs_serialization_test.exe \
 		$(HOST_TEST_DIR)/ext2_device_test.exe \
 		$(HOST_TEST_DIR)/ext2_vfs_test.exe $(HOST_TEST_DIR)/stdio_mode_test.exe
@@ -365,11 +366,18 @@ test-fs: $(HOST_TEST_DIR)/vfs_test.exe $(HOST_TEST_DIR)/fat_directory_test.exe \
 		code=$$?; test $$code -eq 86 || exit 1; \
 	done
 	$(HOST_TEST_DIR)/fat_directory_test.exe
+	$(HOST_TEST_DIR)/fat_device_test.exe
 	$(HOST_TEST_DIR)/ext2_vfs_test.exe
 	$(HOST_TEST_DIR)/ext2_device_test.exe
 	$(HOST_TEST_DIR)/stdio_mode_test.exe
 	$(call run_linux,e2fsck -fn build/tests/ext2-mutated.img)
 	$(call run_linux,e2fsck -fn build/tests/ext2-device.img)
+
+# FAT over real mkfs.fat volumes up to 2 TB (sparse), with fsck.fat, plus the
+# kernel heap rollback test. Both need Linux, so they run through run_linux.
+.PHONY: test-fat-block
+test-fat-block:
+	$(call run_linux,bash tools/fat_block_test.sh)
 
 $(HOST_TEST_DIR)/bmp_decode_test.exe: tests/bmp_decode_test.c \
 		userspace/lib/bmp.c userspace/lib/bmp.h | $(HOST_TEST_DIR)

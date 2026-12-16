@@ -1,11 +1,17 @@
 /* kernel/fs/fat/fat.h , FAT16/32 filesystem interface.
  *
- * Operates on an in-memory filesystem image and optionally writes changed
- * sectors through to a storage backend. BPB and directory-entry layouts stay
- * private so VFS and storage callers do not depend on disk-format structs.
+ * Every volume is reached through struct block_device in bounded sector
+ * operations; a RAM image is wrapped in a memory-backed device rather than
+ * handled separately. BPB and directory-entry layouts stay private so VFS and
+ * storage callers do not depend on disk-format structs.
  *
- * Path facade: fat.c. Volume/cluster state: fat_mount.c. Byte I/O:
- * fat_file.c. Directory entries and name encoding: fat_directory.c/fat_name.c.
+ * The path functions below are the legacy test facade. They act on one
+ * volume opened by fat_init; VFS mounts never touch it and each own their
+ * volume state.
+ *
+ * Path facade: fat.c. Volume/cluster state: fat_mount.c. Sector cache and
+ * devices: fat_block.c. Byte I/O: fat_file.c. Directory entries and name
+ * encoding: fat_directory.c/fat_name.c.
  */
 #ifndef FS_FAT_H
 #define FS_FAT_H
@@ -27,12 +33,17 @@
 
 typedef void (*fat_sector_writer)(uint32_t lba, const void *data);
 
+struct fat_volume;
+
+/* An open file cursor. `dir_offset` is the byte offset of its directory
+ * entry on the volume, which is also the file's identity; 0 means none. */
 struct fat_file {
   uint32_t first_cluster;
   uint32_t cur_cluster;
   uint32_t size;
   uint32_t pos;
-  void *dir_ent;
+  uint64_t dir_offset;
+  struct fat_volume *volume;
 };
 
 struct fat_stat {
@@ -60,8 +71,7 @@ long fat_read_dir_one(const char *path, uint32_t *index, char *buffer, size_t le
 void fat_set_sector_writer(fat_sector_writer writer);
 int fat_write_through_enabled(void);
 
-/* Storage-backend helpers; neither exposes an on-disk structure. */
+/* Storage-backend helper; it does not expose an on-disk structure. */
 size_t fat_volume_size(const void *boot_sector, uint32_t *bytes_per_sector_out);
-uint8_t *fat_image_base(size_t *size_out, uint32_t *bytes_per_sector_out);
 
 #endif

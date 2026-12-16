@@ -1,4 +1,6 @@
-/* Volume geometry, image persistence and cluster allocation. */
+/* Volume geometry, FAT table access and cluster allocation. Every access goes
+ * through the volume's bounded byte I/O (fat_block.c); nothing here assumes
+ * the volume, or even its FAT, is resident. */
 #include "fat_internal.h"
 #include <utilities/string.h>
 
@@ -30,72 +32,92 @@ struct PACKED bpb {
 };
 _Static_assert(sizeof(struct bpb) == 52, "BPB layout must match on-disk");
 
-struct fat_volume fat_volume;
-
 /* Cluster helpers shared by both formats. */
-u32 cluster_bytes(void) {
-  return (u32)fat_volume.sectors_per_cluster * fat_volume.bytes_per_sector;
+u32 cluster_bytes(const struct fat_volume *v) {
+  return (u32)v->sectors_per_cluster * v->bytes_per_sector;
 }
 
-u8 *sector(u32 lba) { return fat_volume.image + (u64)lba * fat_volume.bytes_per_sector; }
+u64 sector_offset(const struct fat_volume *v, u32 lba) { return (u64)lba * v->bytes_per_sector; }
 
-int cluster_is_valid(u32 cluster) { return cluster >= 2 && cluster < fat_volume.cluster_limit; }
-
-u32 cluster_eoc(void) {
-  switch (fat_volume.type) {
-  case FAT_TYPE_32:
-    return 0x0FFFFFFFu;
-  default:
-    return 0xFFFFu;
-  }
+int cluster_is_valid(const struct fat_volume *v, u32 cluster) {
+  return cluster >= 2 && cluster < v->cluster_limit;
 }
 
-int cluster_is_eoc(u32 value) {
-  switch (fat_volume.type) {
-  case FAT_TYPE_32:
-    return value >= 0x0FFFFFF8u;
-  default:
-    return value >= 0xFFF8u;
-  }
+u64 cluster_offset(const struct fat_volume *v, u32 cluster) {
+  return sector_offset(v, v->data_start_sector) + (u64)(cluster - 2) * cluster_bytes(v);
 }
 
-u32 fat_get(u32 cluster) {
-  u8 *table = sector(fat_volume.fat_start_sector);
-  switch (fat_volume.type) {
-  case FAT_TYPE_32:
-    return ((u32 *)table)[cluster] & 0x0FFFFFFFu;
-  default:
-    return ((u16 *)table)[cluster];
-  }
+u32 cluster_eoc(const struct fat_volume *v) {
+  return v->type == FAT_TYPE_32 ? 0x0FFFFFFFu : 0xFFFFu;
 }
 
-static void fat_put(u8 *table, u32 cluster, u32 value) {
-  switch (fat_volume.type) {
-  case FAT_TYPE_32: {
-    u32 *slots     = (u32 *)table;
-    slots[cluster] = (slots[cluster] & 0xF0000000u) | (value & 0x0FFFFFFFu);
-    break;
-  }
-  default:
-    ((u16 *)table)[cluster] = (u16)value;
-    break;
-  }
+int cluster_is_eoc(const struct fat_volume *v, u32 value) {
+  return v->type == FAT_TYPE_32 ? value >= 0x0FFFFFF8u : value >= 0xFFF8u;
 }
 
-void fat_set(u32 cluster, u32 value) {
-  usize entry_width = (fat_volume.type == FAT_TYPE_16) ? 2u : 4u;
-  for (u8 f = 0; f < fat_volume.fat_count; f++) {
-    u8 *table = sector(fat_volume.fat_start_sector + f * fat_volume.sectors_per_fat);
-    fat_put(table, cluster, value);
-    fat_flush_bytes(table + (usize)cluster * entry_width, entry_width);
-  }
+static int fsinfo_store(struct fat_volume *v, u32 count, u32 hint);
+static u32 read_le32(const u8 *bytes);
+
+static u32 entry_width(const struct fat_volume *v) { return v->type == FAT_TYPE_32 ? 4u : 2u; }
+
+static u64 fat_entry_offset(const struct fat_volume *v, u32 copy, u32 cluster) {
+  return sector_offset(v, v->fat_start_sector + copy * v->sectors_per_fat) +
+         (u64)cluster * entry_width(v);
 }
 
-int fat_type_bits(void) { return (int)fat_volume.type; }
+static u32 decode(const struct fat_volume *v, const u8 *bytes) {
+  if (v->type == FAT_TYPE_32)
+    return ((u32)bytes[0] | ((u32)bytes[1] << 8) | ((u32)bytes[2] << 16) | ((u32)bytes[3] << 24)) &
+           0x0FFFFFFFu;
+  return (u32)bytes[0] | ((u32)bytes[1] << 8);
+}
 
-void fat_set_sector_writer(fat_sector_writer writer) { fat_volume.write_sector = writer; }
+/* FAT32 entries keep their top four bits; the rest of the entry is ours. */
+static u32 raw_entry(const u8 *bytes, u32 width) {
+  u32 value = 0;
+  for (u32 i = 0; i < width; i++)
+    value |= (u32)bytes[i] << (8 * i);
+  return value;
+}
 
-int fat_write_through_enabled(void) { return fat_volume.write_sector != 0; }
+int fat_get(struct fat_volume *v, u32 cluster, u32 *value) {
+  u8 bytes[4];
+  if (cluster >= v->cluster_limit ||
+      fat_io_read(v, fat_entry_offset(v, 0, cluster), bytes, entry_width(v)) != 0)
+    return -1;
+  *value = decode(v, bytes);
+  return 0;
+}
+
+/* Write one entry into every FAT copy. The free count, once known, follows
+ * the first copy's transitions between free and used. */
+int fat_set(struct fat_volume *v, u32 cluster, u32 value) {
+  if (cluster >= v->cluster_limit)
+    return -1;
+  u32 width = entry_width(v);
+  for (u32 copy = 0; copy < v->fat_count; copy++) {
+    u64 at = fat_entry_offset(v, copy, cluster);
+    u8 bytes[4];
+    if (fat_io_read(v, at, bytes, width) != 0)
+      return -1;
+    u32 old  = raw_entry(bytes, width);
+    u32 next = v->type == FAT_TYPE_32 ? (old & 0xF0000000u) | (value & 0x0FFFFFFFu)
+                                      : (value & 0xFFFFu);
+    for (u32 i = 0; i < width; i++)
+      bytes[i] = (u8)(next >> (8 * i));
+    if (fat_io_write(v, at, bytes, width) != 0)
+      return -1;
+    u32 was_free = v->type == FAT_TYPE_32 ? !(old & 0x0FFFFFFFu) : !old;
+    if (copy == 0 && was_free != !value) {
+      if (v->free_clusters >= 0)
+        v->free_clusters += value ? -1 : 1;
+      if (!v->fsinfo_dirty && fsinfo_store(v, 0xFFFFFFFFu, 0xFFFFFFFFu) != 0)
+        return -1;
+      v->fsinfo_dirty = 1;
+    }
+  }
+  return 0;
+}
 
 static u16 read_le16(const u8 *bytes) { return (u16)bytes[0] | ((u16)bytes[1] << 8); }
 
@@ -128,88 +150,54 @@ usize fat_volume_size(const void *boot_sector, u32 *bytes_per_sector_out) {
   return (usize)total_sectors * bytes_per_sector;
 }
 
-u8 *fat_image_base(usize *size_out, u32 *bytes_per_sector_out) {
-  if (size_out)
-    *size_out = fat_volume.image ? fat_volume.image_size : 0;
-  if (bytes_per_sector_out)
-    *bytes_per_sector_out = fat_volume.image ? fat_volume.bytes_per_sector : 0;
-  return fat_volume.image;
-}
-
-int next_cluster(u32 cluster, u32 *next) {
-  if (!cluster_is_valid(cluster))
+int next_cluster(struct fat_volume *v, u32 cluster, u32 *next) {
+  if (!cluster_is_valid(v, cluster))
     return -1;
-  u32 value = fat_get(cluster);
-  if (cluster_is_eoc(value))
+  u32 value;
+  if (fat_get(v, cluster, &value) != 0)
+    return -1;
+  if (cluster_is_eoc(v, value))
     return 1;
-  if (!cluster_is_valid(value))
+  if (!cluster_is_valid(v, value))
     return -1;
   *next = value;
   return 0;
 }
 
-u8 *cluster_data(u32 cluster) {
-  if (!cluster_is_valid(cluster))
-    return 0;
-  return sector(fat_volume.data_start_sector + (cluster - 2) * fat_volume.sectors_per_cluster);
-}
-
-void fat_flush_sector(u32 lba) {
-  if (fat_volume.image && fat_volume.write_sector)
-    fat_volume.write_sector(lba, sector(lba));
-}
-
-void fat_flush_bytes(const void *start, usize len) {
-  if (!fat_volume.image || !fat_volume.write_sector || !start || len == 0 ||
-      !fat_volume.bytes_per_sector)
-    return;
-
-  u64 base = (u64)(uintptr_t)fat_volume.image;
-  u64 at   = (u64)(uintptr_t)start;
-  if (at < base || at >= base + fat_volume.image_size)
-    return;
-
-  u64 off = at - base;
-  if (len > fat_volume.image_size - off)
-    len = (usize)(fat_volume.image_size - off);
-
-  u32 first = (u32)(off / fat_volume.bytes_per_sector);
-  u32 last  = (u32)((off + len - 1) / fat_volume.bytes_per_sector);
-  for (u32 lba = first; lba <= last; lba++)
-    fat_flush_sector(lba);
-}
-
-struct fat_dir root_directory(void) {
+struct fat_dir root_directory(const struct fat_volume *v) {
   struct fat_dir dir = {.is_root = 1, .first_cluster = 0};
-  if (fat_volume.type != FAT_TYPE_16)
-    dir.first_cluster = fat_volume.root_cluster;
+  if (v->type != FAT_TYPE_16)
+    dir.first_cluster = v->root_cluster;
   return dir;
 }
 
-int dir_is_fixed_root(struct fat_dir dir) { return dir.is_root && fat_volume.type == FAT_TYPE_16; }
+int dir_is_fixed_root(const struct fat_volume *v, struct fat_dir dir) {
+  return dir.is_root && v->type == FAT_TYPE_16;
+}
 
-static int fat_mount_format(u8 *image, usize size) {
-  if (!image || size < 512)
+int fat_parse_geometry(struct fat_volume *v, const u8 *image, u64 device_bytes) {
+  if (!v || !image)
     return -1;
 
-  struct bpb *b     = (struct bpb *)image;
-  u32 total_sectors = b->total_sectors_16 ? b->total_sectors_16 : b->total_sectors_32;
-  u32 fat_sectors   = b->sectors_per_fat_16 ? b->sectors_per_fat_16 : b->sectors_per_fat_32;
+  const struct bpb *b = (const struct bpb *)image;
+  u32 total_sectors   = b->total_sectors_16 ? b->total_sectors_16 : b->total_sectors_32;
+  u32 fat_sectors     = b->sectors_per_fat_16 ? b->sectors_per_fat_16 : b->sectors_per_fat_32;
 
   if (b->bytes_per_sector < 512 || b->bytes_per_sector > 4096 ||
       (b->bytes_per_sector & (b->bytes_per_sector - 1)) != 0 || b->sectors_per_cluster == 0 ||
-      b->reserved_sectors == 0 || b->num_fats == 0 || fat_sectors == 0 || total_sectors == 0 ||
-      (u64)total_sectors * b->bytes_per_sector > size)
+      (b->sectors_per_cluster & (b->sectors_per_cluster - 1)) != 0 || b->reserved_sectors == 0 ||
+      b->num_fats == 0 || fat_sectors == 0 || total_sectors == 0 ||
+      (u64)total_sectors * b->bytes_per_sector > device_bytes)
     return -1;
 
   u32 root_sectors = ((u32)b->root_entries * 32 + b->bytes_per_sector - 1) / b->bytes_per_sector;
-  u32 fat_start    = b->reserved_sectors;
-  u32 root_start   = fat_start + (u32)b->num_fats * fat_sectors;
-  u32 data_start   = root_start + root_sectors;
-  if (root_start < fat_start || data_start < root_start || data_start >= total_sectors)
+  u64 fat_start    = b->reserved_sectors;
+  u64 root_start   = fat_start + (u64)b->num_fats * fat_sectors;
+  u64 data_start   = root_start + root_sectors;
+  if (data_start >= total_sectors)
     return -1;
 
-  u32 data_clusters = (total_sectors - data_start) / b->sectors_per_cluster;
+  u32 data_clusters = (u32)((total_sectors - data_start) / b->sectors_per_cluster);
 
   enum fat_type type;
   if (data_clusters < 4085)
@@ -220,13 +208,15 @@ static int fat_mount_format(u8 *image, usize size) {
     type = FAT_TYPE_32;
 
   u32 entry_bytes = type == FAT_TYPE_32 ? 4 : 2;
-  u32 fat_entries = (u32)((u64)fat_sectors * b->bytes_per_sector / entry_bytes);
-  u32 limit       = data_clusters + 2;
+  u64 fat_entries = (u64)fat_sectors * b->bytes_per_sector / entry_bytes;
+  u64 limit       = (u64)data_clusters + 2;
   if (limit > fat_entries)
     limit = fat_entries;
   if (limit <= 2)
     return -1;
   if (type == FAT_TYPE_16 && limit >= 0xFFF0)
+    return -1;
+  if (type == FAT_TYPE_32 && limit > 0x0FFFFFF0u)
     return -1;
 
   if (type == FAT_TYPE_16) {
@@ -239,58 +229,137 @@ static int fat_mount_format(u8 *image, usize size) {
       return -1;
   }
 
-  fat_volume.image               = image;
-  fat_volume.image_size          = size;
-  fat_volume.bytes_per_sector    = b->bytes_per_sector;
-  fat_volume.sectors_per_cluster = b->sectors_per_cluster;
-  fat_volume.fat_count           = b->num_fats;
-  fat_volume.sectors_per_fat     = fat_sectors;
-  fat_volume.fat_start_sector    = fat_start;
-  fat_volume.root_start_sector   = root_start;
-  fat_volume.data_start_sector   = data_start;
-  fat_volume.root_entries        = b->root_entries;
-  fat_volume.type                = type;
-  fat_volume.cluster_limit       = limit;
-  fat_volume.root_cluster        = type == FAT_TYPE_32 ? b->root_cluster : 0;
+  v->bytes_per_sector    = b->bytes_per_sector;
+  v->sectors_per_cluster = b->sectors_per_cluster;
+  v->fat_count           = b->num_fats;
+  v->total_sectors       = total_sectors;
+  v->sectors_per_fat     = fat_sectors;
+  v->fat_start_sector    = (u32)fat_start;
+  v->root_start_sector   = (u32)root_start;
+  v->data_start_sector   = (u32)data_start;
+  v->root_entries        = b->root_entries;
+  v->type                = type;
+  v->cluster_limit       = (u32)limit;
+  v->root_cluster        = type == FAT_TYPE_32 ? b->root_cluster : 0;
+  v->fs_info_sector      = type == FAT_TYPE_32 && b->fs_info_sector &&
+                              b->fs_info_sector < b->reserved_sectors
+                                  ? b->fs_info_sector
+                                  : 0;
 
-  log_write_hex("FAT: type          =", (u64)fat_volume.type, KERNEL, LOG_INFO);
-  log_write_hex("FAT: bytes/sector  =", fat_volume.bytes_per_sector, KERNEL, LOG_INFO);
-  log_write_hex("FAT: sec/cluster   =", fat_volume.sectors_per_cluster, KERNEL, LOG_INFO);
-  log_write_hex("FAT: clusters      =", fat_volume.cluster_limit, KERNEL, LOG_INFO);
+  log_write_fmt(FILESYS,
+                LOG_INFO,
+                "FAT: FAT%u, %u-byte sectors, %u sectors/cluster, %u clusters",
+                (unsigned)type,
+                (unsigned)v->bytes_per_sector,
+                (unsigned)v->sectors_per_cluster,
+                (unsigned)v->cluster_limit);
   return 0;
 }
 
-u32 fat_impl_alloc_cluster(void) {
-  for (u32 c = 2; c < fat_volume.cluster_limit; c++) {
-    if (fat_get(c) == 0) {
-      fat_set(c, cluster_eoc());
-      memset(cluster_data(c), 0, cluster_bytes());
-      /* Freed clusters can contain old directory entries. Persist the clear
-       * before publishing new contents so they cannot return after reboot. */
-      fat_flush_bytes(cluster_data(c), cluster_bytes());
-      return c;
+/* Scan FAT entries [from, to) a cached chunk at a time, for the first free
+ * one (find) or for how many are free (count). 0 found/done, 1 none, -1 I/O. */
+static int scan_free(struct fat_volume *v, u32 from, u32 to, u32 *found, u64 *count) {
+  u32 width = entry_width(v);
+  for (u32 cluster = from; cluster < to;) {
+    u64 at          = fat_entry_offset(v, 0, cluster);
+    const u8 *chunk = fat_cache_chunk(v, at / FAT_CACHE_CHUNK);
+    if (!chunk)
+      return -1;
+    u32 in = (u32)(at % FAT_CACHE_CHUNK);
+    for (; in + width <= FAT_CACHE_CHUNK && cluster < to; in += width, cluster++) {
+      if (decode(v, chunk + in))
+        continue;
+      if (count) {
+        ++*count;
+      } else {
+        *found = cluster;
+        return 0;
+      }
     }
   }
+  return count ? 0 : 1;
+}
+
+int fat_count_free(struct fat_volume *v, u64 *free_out) {
+  if (v->free_clusters < 0) {
+    u64 count = 0;
+    if (scan_free(v, 2, v->cluster_limit, 0, &count) != 0)
+      return -1;
+    v->free_clusters = (i64)count;
+  }
+  *free_out = (u64)v->free_clusters;
   return 0;
 }
 
-void fat_impl_free_chain(u32 first) {
+/* Allocate one cluster, marked end-of-chain. The search starts where the
+ * last one ended rather than at cluster 2, so filling a large volume does not
+ * rescan its whole FAT per cluster. A directory cluster is zeroed BEFORE the
+ * FAT claims it: freed clusters can hold old entries that must not come back,
+ * and a failed clear then leaves nothing half-allocated. File data is not
+ * cleared; reads stop at the file size and gaps are written as zeroes. */
+u32 fat_impl_alloc_cluster(struct fat_volume *v, int zero) {
+  u32 hint = cluster_is_valid(v, v->alloc_hint) ? v->alloc_hint : 2;
+  u32 cluster;
+  int status = scan_free(v, hint, v->cluster_limit, &cluster, 0);
+  if (status == 1 && hint > 2)
+    status = scan_free(v, 2, hint, &cluster, 0);
+  if (status != 0)
+    return 0;
+  if (zero && fat_io_zero(v, cluster_offset(v, cluster), cluster_bytes(v)) != 0)
+    return 0;
+  if (fat_set(v, cluster, cluster_eoc(v)) != 0)
+    return 0;
+  v->alloc_hint = cluster + 1;
+  return cluster;
+}
+
+int fat_impl_free_chain(struct fat_volume *v, u32 first) {
   u32 current = first;
   u32 visited = 0;
-  while (cluster_is_valid(current) && visited++ < fat_volume.cluster_limit) {
-    u32 next = fat_get(current);
-    fat_set(current, 0);
-    if (cluster_is_eoc(next) || !cluster_is_valid(next))
+  while (cluster_is_valid(v, current) && visited++ < v->cluster_limit) {
+    u32 next;
+    if (fat_get(v, current, &next) != 0 || fat_set(v, current, 0) != 0)
+      return -1;
+    if (current < v->alloc_hint)
+      v->alloc_hint = current;
+    if (cluster_is_eoc(v, next) || !cluster_is_valid(v, next))
       break;
     current = next;
   }
+  return 0;
 }
 
-int fat_init(u8 *image, usize size) {
-  if (!image || size < 512)
+/* FAT32's FSInfo sector carries a free-cluster count and a next-free hint.
+ * Both are only hints, but fsck reports a stale count. The first allocation
+ * change after a sync marks them unknown (0xFFFFFFFF), so a machine that dies
+ * before the next sync leaves a volume fsck accepts; the sync then writes the
+ * exact count if statfs has counted. That costs one small write per sync
+ * cycle. A sector without both signatures is never touched. */
+static int fsinfo_store(struct fat_volume *v, u32 count, u32 hint) {
+  if (!v->fs_info_sector)
+    return 0;
+  u64 base = sector_offset(v, v->fs_info_sector);
+  u8 lead[4], tail[12];
+  if (fat_io_read(v, base, lead, sizeof(lead)) || fat_io_read(v, base + 484, tail, sizeof(tail)))
     return -1;
-  if (fs_probe_is_exfat(image, size))
-    return -1;
+  if (read_le32(lead) != 0x41615252u || read_le32(tail) != 0x61417272u) {
+    v->fs_info_sector = 0;
+    return 0;
+  }
+  for (u32 i = 0; i < 4; i++) {
+    tail[4 + i] = (u8)(count >> (8 * i));
+    tail[8 + i] = (u8)(hint >> (8 * i));
+  }
+  return fat_io_write(v, base + 488, tail + 4, 8);
+}
 
-  return fat_mount_format(image, size);
+int fat_write_fsinfo(struct fat_volume *v) {
+  if (!v->fsinfo_dirty)
+    return 0;
+  u32 count = v->free_clusters >= 0 ? (u32)v->free_clusters : 0xFFFFFFFFu;
+  u32 hint  = cluster_is_valid(v, v->alloc_hint) ? v->alloc_hint : 0xFFFFFFFFu;
+  if (fsinfo_store(v, count, hint) != 0)
+    return -1;
+  v->fsinfo_dirty = 0;
+  return 0;
 }

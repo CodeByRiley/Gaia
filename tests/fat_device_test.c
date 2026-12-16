@@ -142,13 +142,14 @@ int main(void) {
         "failed device read does not publish a mount");
   disk.fail_read = 0;
 
+  disk.reads = 0;
   check(fat_mount_device("/", &device) == 0, "mount FAT over a block device");
-  check(disk.reads > 0, "the volume was read in over the block interface");
+  check(disk.reads > 0 && disk.reads <= 2,
+        "mounting reads the boot sector, not the whole volume");
   check(disk.writes == 0, "mounting alone writes nothing");
 
-  /* A device mount owns its image, so the volume the FAT engine works on is
-   * not the caller's buffer. Writing through must therefore reach the disk
-   * rather than only the cache. */
+  /* The volume is never copied into memory: mounting reads the boot sector
+   * and nothing else, and every change must reach the disk as it happens. */
   struct vfs_file file = {0};
   check(vfs_create("/PERSIST.TXT", &file) == 0, "create a file on the volume");
   static const char payload[] = "fat-through-block-device";
@@ -182,11 +183,27 @@ int main(void) {
         "file contents survive a remount from the device");
   vfs_close(&reopened);
 
-  /* A refused write is reported through sync, not swallowed. */
+  /* Sync after a clean run writes nothing: only changed sectors ever reach
+   * the device, and they did so when they changed. */
+  unsigned writes_before_idle_sync = disk.writes;
+  check(vfs_sync_all() == 0 && disk.writes == writes_before_idle_sync,
+        "sync of an unchanged volume writes no sectors");
+
+  /* A refused write fails the operation and is reported through sync, not
+   * swallowed; once reported, the volume takes writes again. */
+  struct vfs_file failing = {0};
+  check(vfs_open("/PERSIST.TXT", &failing) == 0, "reopen for the failure case");
   disk.fail_write = disk.writes + 1;
-  check(vfs_sync_all() != 0, "a device that refuses a write makes sync fail");
+  check(vfs_write(&failing, "x", 1) != 1, "a refused device write fails the write");
   disk.fail_write = 0;
-  check(vfs_sync_all() == 0, "sync succeeds again once the device recovers");
+  check(vfs_write(&failing, "x", 1) != 1, "writes are refused until sync reports");
+  vfs_close(&failing);
+  check(vfs_sync_all() != 0, "sync reports the refused write");
+  check(vfs_sync_all() == 0, "sync succeeds again once the failure is reported");
+  struct vfs_file again = {0};
+  check(vfs_open("/PERSIST.TXT", &again) == 0 && vfs_write(&again, "y", 1) == 1,
+        "the volume accepts writes after the failure was reported");
+  vfs_close(&again);
 
   check(vfs_unmount("/") == 0, "unmount after the failure case");
   free(disk.bytes);

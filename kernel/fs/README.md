@@ -22,7 +22,7 @@ without importing its caches, locking machinery or full POSIX feature set.
 | `fat/fat_name.c` | Long-name encoding and DOS 8.3 aliases |
 | `fat/fat_vfs.c` | Translate FAT entries to VFS objects |
 | `fat/fat_internal.h` | Shared FAT layouts, constants and helper declarations |
-| `fat/fat_block.c` | Reading a FAT volume off a block device and writing back |
+| `fat/fat_block.c` | Bounded sector cache, memory-backed device, volume lifetime |
 | `ext2/ext2_mount.c` | Superblock, feature and geometry validation |
 | `ext2/ext2_io.c` | Device-backed cache, dirty-block writeback and barriers |
 | `ext2/ext2_inode.c` | Inodes, block allocation and indirect blocks |
@@ -42,8 +42,9 @@ macros cover constants, on-disk layouts and the VFS scope guard.
 - A **superblock** owns a mounted instance's backend state and root inode
   reference. RAM images remain caller-owned; device mounts own their cache.
 - An **inode** identifies an object within that superblock. Live references
-  to the same inode number share one object. Backend metadata is borrowed
-  from the mounted image; it is not copied into each open handle.
+  to the same inode number share one object. Backend metadata is not copied
+  into each open handle: ext2 borrows it from its image, FAT rereads the
+  directory entry through its sector cache on each operation.
 - A **dentry** temporarily associates a path component with an inode and its
   parent. The lookup chain is released after each operation; no name cache
   needs invalidating on create/remove.
@@ -106,13 +107,15 @@ is not a snapshot of concurrent namespace changes.
   are normalized; dot components in mount names are rejected. Existing Gaia
   synthetic mountpoints are supported without requiring a disk entry there;
   ancestor components must still resolve when the mount is accessed.
-- FAT geometry and persistence state live in one `fat_volume` record.
-  FAT retains one mounted volume. A second VFS mount is rejected before
-  changing any FAT state. Do not call legacy `fat_init` or mutate through
-  the direct FAT API while a VFS mount is live. Ext2 supports multiple mounts.
+- FAT geometry, transport, cache and persistence state live in one
+  `fat_volume` record per mount, owned by its superblock; any number of FAT
+  and ext2 volumes can be mounted at once. The legacy direct FAT API acts on
+  a separate volume of its own opened by `fat_init`, never on a VFS mount.
+  Two mounts over the SAME image or device are not coherent with each other;
+  nothing should mount one volume twice.
 - File `size/type/attributes` fields are compatibility snapshots.
   `vfs_file_stat` refreshes them. FAT inode identity comes from the directory
-  entry's image offset, not its changing first cluster.
+  entry's byte offset on the volume, not its changing first cluster.
 - Removing an open file/directory is rejected; Linux-style deferred deletion
   needs orphan-storage support first. Unmount rejects live handles and child
   mounts. Close/unmount before freeing images.
@@ -142,7 +145,28 @@ dirty bitmap writes only changed blocks. This was chosen over a full page
 cache to avoid changing every disk algorithm at once; larger disks need a
 bounded block cache next, not a larger arbitrary allocation limit.
 
-Mutations synchronously persist an unclean superblock and flush it, write the
+FAT never holds its volume in memory. Every structure , boot sector, FAT
+entries, directory entries, file data , is reached through bounded byte
+reads and writes in `fat/fat_block.c`. Pieces smaller than a device sector go
+through a per-volume LRU cache of 16 aligned 4 KiB chunks (64 KiB, fixed at
+mount); whole uncached sectors move directly between the device and the
+caller's buffer. Mounting reads one sector and allocates ~66 KiB whatever the
+volume's size, so a FAT32 volume far larger than RAM mounts and works. A RAM
+image (the Multiboot root module, test images) is wrapped in a memory-backed
+`block_device` over the caller's bytes and runs the same code, uncopied.
+
+FAT is **write-through**: each write reaches the device before it returns, so
+the cache is never ahead of the disk, eviction never writes, and a machine that
+dies without syncing loses nothing already written. Sync is a device flush plus
+the FAT32 FSInfo hint (marked unknown on the first allocation change after a
+sync, rewritten exactly at sync). A refused write invalidates the cached copy,
+fails the operation and refuses further writes until a sync has reported the
+failure; that sync returns an error, and the volume then accepts writes again,
+so unmount is not pinned forever by one bad write. Allocation starts at a
+next-free hint; the free count is computed by the first `statfs` and tracked
+from then on.
+
+ext2 mutations synchronously persist an unclean superblock and flush it, write the
 changed blocks and flush, then persist the clean superblock and flush again.
 This is **not journaling**: an interrupted update needs external `e2fsck`.
 Unclean device volumes are refused. An I/O failure preserves dirty blocks
@@ -184,11 +208,18 @@ LBA 0.
 
 ## Verification and extension
 
+`make test-fat-block` (Linux/WSL) formats FAT16/FAT32 volumes of several
+geometries with `mkfs.fat` , 512 B to 4 KiB sectors, 512 B to 32 KiB clusters,
+one or two FATs, 64 MiB to 2 TB as sparse files , runs a reference-model
+workload over each with a second volume mounted alongside, prints the heap a
+mount takes, and checks every volume with `fsck.fat`. It also runs the kernel
+heap rollback test.
+
 Run `make test-fs` for the VFS allocation-failure tests, FAT16/32 tests,
 ext2 tests, stdio tests, serialization tests and a read-only `e2fsck` of the
 mutated ext2 image. `fat_device_test` covers the device-backed FAT path against
-a fake transport, because the QEMU persistence tests put ext2 on their disks and
-so never take it. Host filesystem tests require pthreads. The serialization
+a fake transport: one-sector mounts, write-through, failed writes and their
+reporting through sync. Host filesystem tests require pthreads. The serialization
 test runs the real gate and ext2 with a pthread IRQ/scheduler adapter: eight
 workers mutate namespaces, append through independent handles and write a
 shared cursor. A deterministic queue checks read/close/unmount ordering;

@@ -311,9 +311,29 @@ int main(void) {
   fat_vfs_register();
   failed |= expect(vfs_mount_image("/", "fat", image, image_size) == 0,
                    "mount existing FAT16 volume");
-  failed |=
-      expect(vfs_mount_image("/second", "fat", image, image_size) < 0,
-             "second FAT mount is rejected without replacing active volume");
+  /* A second FAT volume mounts beside the first and neither sees the
+   * other's changes: each mount owns its own volume state. */
+  uint8_t *second = malloc(image_size);
+  failed |= expect(second != NULL, "allocate a second FAT16 image");
+  if (second) {
+    memcpy(second, image, image_size);
+    failed |= expect(vfs_mount_image("/second", "fat", second, image_size) == 0,
+                     "second FAT volume mounts alongside the first");
+    struct vfs_file only = {0};
+    struct vfs_stat st;
+    failed |= expect(vfs_create("/second/ONLY2.TXT", &only) == 0 &&
+                         vfs_write(&only, "two", 3) == 3,
+                     "write a file on the second FAT volume");
+    vfs_close(&only);
+    failed |= expect(vfs_stat("/second/ONLY2.TXT", &st) == 0 && st.size == 3,
+                     "second volume sees its own file");
+    failed |= expect(vfs_stat("/ONLY2.TXT", &st) < 0,
+                     "first volume does not see the second's file");
+    failed |= expect(vfs_stat("/second/APPS", &st) == 0,
+                     "second volume still reads its copied contents");
+    failed |= expect(vfs_unmount("/second") == 0, "unmount the second volume");
+    free(second);
+  }
   failed |= vfs_backend_checks(expect);
   failed |=
       expect(vfs_unmount("/") == 0, "unmount FAT16 before releasing image");
