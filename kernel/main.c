@@ -1,8 +1,8 @@
 /* Kernel entry point and staged subsystem initialization. */
+#include "display/boot/boot_console.h"
 #include "drivers/char/virtio/virtio_con.h"
-#include <arch/cpu.h>
-#include <net/ksocket.h>
 #include <acpi/acpi.h>
+#include <arch/cpu.h>
 #include <arch/gdt.h>
 #include <arch/percpu.h>
 #include <arch/syscall.h>
@@ -30,6 +30,7 @@
 #include <loader/process.h>
 #include <memory/memory.h>
 #include <msg/msg.h>
+#include <net/ksocket.h>
 #include <pci/pci.h>
 #include <sched/sched.h>
 #include <sched/smp.h>
@@ -42,6 +43,14 @@ static u8 bsp_syscall_kstack[16384] ALIGNED(16);
 /* Keep the legacy PIC timer below the rate at which QEMU TCG commonly
  * coalesces IRQ0 edges. Time conversion always uses this programmed rate. */
 #define PIT_SCHED_HZ 250U
+
+static void boot_stage(u32 color) {
+  if (!framebuffer_buffer())
+    return;
+
+  framebuffer_clear(color);
+  framebuffer_present();
+}
 
 static void early_console_init(void) {
   print_clear();
@@ -139,10 +148,17 @@ static void devices_init(void) {
 
 static void filesystem_init(u64 mb2_addr) {
   if (rootfs_mount(mb2_addr) != 0) {
+    // Present red on mount failure
+    framebuffer_clear(0x00FF0000);
+    framebuffer_present();
+
     log_write("PANIC: Unable to mount any root filesystem!", KERNEL, LOG_ERROR);
     for (;;)
       __asm__ volatile("hlt");
   }
+  // Present green on successful mount
+  framebuffer_clear(0x0000FF00);
+  framebuffer_present();
 }
 
 static void late_init(void) {
@@ -195,16 +211,14 @@ static void late_init(void) {
  * nothing at all, and every shell in the system , including that fallback ,
  * can exit without consequence. */
 static void init_task_entry(void) {
- char *netd_argv[] = {(char *)"netd", NULL};
+  char *netd_argv[] = {(char *)"netd", NULL};
 
-  long netd_pid = process_spawn_async(
-      "/system/bin/netd.elf", netd_argv);
+  long netd_pid = process_spawn_async("/system/bin/netd.elf", netd_argv);
 
   if (netd_pid < 0)
     log_write("netd: launch failed", USER, LOG_ERROR);
   else
-    log_write_hex("netd: launched pid: ",
-                  (u64)netd_pid, USER, LOG_INFO);
+    log_write_hex("netd: launched pid: ", (u64)netd_pid, USER, LOG_INFO);
   char *heimdall_argv[] = {(char *)"heimdall", NULL};
   long heimdall_pid     = process_spawn_async("/system/bin/heimdall.elf", heimdall_argv);
   if (heimdall_pid < 0)
@@ -243,15 +257,20 @@ void kernel_main(u64 mb2_addr) {
   memory_init(mb2_addr);
   acpi_and_smp_init(mb2_addr);
   ipc_and_sched_init();
-  devices_init(); /* PCI + drivers first so display can see them */
+  devices_init();
+
   display_start(mb2_addr);
-  input_init(); /* after real framebuffer exists */
+  boot_console_init();
+
+  input_init();
   filesystem_init(mb2_addr);
+
+  boot_console_disable();
+
   late_init();
   enable_interrupts_and_smp();
   init_task_entry();
 
-  /* BSP becomes idle */
   for (;;)
     __asm__ volatile("hlt");
 }

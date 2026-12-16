@@ -1230,7 +1230,7 @@ void framebuffer_clear(u32 color) {
  * piece of this seam.
  */
 int display_init(u64 mb2_addr) {
-  if (framebuffer_init(mb2_addr) != 0) {
+	if (!framebuffer_buffer() && framebuffer_init(mb2_addr) != 0) {
     log_write("display: no firmware framebuffer", KERNEL, LOG_ERROR);
     return -1;
   }

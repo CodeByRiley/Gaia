@@ -5,6 +5,7 @@
  * needs SOMETHING visible before the framebuffer is mapped. Once the TTY
  * is up, prefer that.
  */
+#include "display/boot/boot_console.h"
 #include <display/print.h>
 #include <memory/hhdm.h>
 
@@ -53,16 +54,20 @@ void print_newline() {
     }
   }
 
-  clear_row(NUM_COLS - 1);
+  clear_row(NUM_ROWS - 1);
 }
 
 void print_write_char(char character) {
+  if (boot_console_active()) {
+    boot_console_putchar(character);
+    return;
+  }
   if (character == '\n') {
     print_newline();
     return;
   }
 
-  if (col > NUM_COLS) {
+  if (col >= NUM_COLS) {
     print_newline();
   }
 
