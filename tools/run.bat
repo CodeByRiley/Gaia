@@ -102,8 +102,6 @@ echo [RUN SCRIPT]"(DEBUG)" Starting QEMU...
   -drive if=pflash,format=raw,readonly=on,file="%UEFI_CODE%" ^
   -drive if=pflash,format=raw,file="%UEFI_VARS%" ^
   -cdrom dist/x86_64/kernel.iso ^
-  -drive id=disk,file="%DISK%",if=none,format=raw ^
-  -device ide-hd,drive=disk,bus=ide.0 ^
   -boot d ^
   -accel tcg,thread=multi,tb-size=128 ^
   -cpu max ^

@@ -3,10 +3,16 @@
  * Single translation unit owns the storage; headers expose it via extern.
  * No thread-local variant: this OS is single-threaded per process for now.
  */
-#include <include/errno.h>
 #include <lib/syscall.h>
+#include <include/errno.h>
+
+// Prevent host CRT headers from overriding Gaia's errno.
+#ifdef errno
+#undef errno
+#endif
 
 int errno = 0;
+
 
 /* Match musl's __syscall_ret contract for the hand-rolled libc. The kernel
  * reserves [-4095, -1] for failures; values outside that range are ordinary

@@ -2,11 +2,10 @@
 #ifndef ERRNO_H
 #define ERRNO_H
 
-#include "utilities/types.h"
+#include <stddef.h>
+#include <stdint.h>
 
-/* MinGW's host headers define errno as a DLL-backed function-like macro.
- * Gaia's freestanding legacy libc owns a simple process-global integer instead.
- * Undefine it before declaring the ABI symbol so PE and ELF agree. */
+// Prevent the host CRT from overriding Gaia's errno.
 #ifdef errno
 #undef errno
 #endif
@@ -18,7 +17,7 @@ extern int errno;
  * Otherwise, fall back to standard C99/C17 untyped enum for DOOM.
  */
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
-enum errornum : uchar {
+enum errornum : uint8_t {
 #else
 enum errornum {
 #endif

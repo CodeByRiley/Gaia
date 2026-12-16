@@ -34,7 +34,7 @@
 #define KBD_SC_PREFIX_E0 0xE0
 #define KBD_SC_PREFIX_E1 0xE1
 
-#define KBD_RING_SIZE 64
+#define KBD_RING_SIZE 128
 #define KBD_RING_MASK (KBD_RING_SIZE - 1)
 /* KBD_RING_SIZE must be a power of two , we mask instead of % so the IRQ
  * path doesn't get to know what a div instruction tastes like. */

@@ -69,7 +69,6 @@
 #include <utilities/errno.h>
 #include <utilities/log.h>
 #include <utilities/string.h>
-
 /* User VA boundaries (USER_FB_BASE, USER_MMAP_BASE, USER_MMAP_LIMIT,
  * USER_VA_MIN/MAX, stack) all come from loader/process.h. */
 #define MSR_EFER 0xC0000080
@@ -3339,8 +3338,7 @@ static long sys_net_config(struct net_config *out) {
   if (nif) {
     config.flags |= NET_CONFIG_PRESENT;
 
-    memcpy(config.mac, nif->mac,
-           sizeof(config.mac));
+    memcpy(config.mac, nif->mac, sizeof(config.mac));
 
     memcpy(config.address, nif->ipv4, 4);
     memcpy(config.netmask, nif->netmask, 4);
@@ -3358,8 +3356,7 @@ static long sys_net_config(struct net_config *out) {
       if (config.dns_count > NET_CONFIG_MAX_DNS)
         config.dns_count = NET_CONFIG_MAX_DNS;
 
-      memcpy(config.dns, lease->dns,
-             config.dns_count * sizeof(config.dns[0]));
+      memcpy(config.dns, lease->dns, config.dns_count * sizeof(config.dns[0]));
     }
   }
 
@@ -4390,9 +4387,7 @@ long syscall_dispatch(struct syscall_frame *f) {
     ret = sys_net_ping((struct net_ping *)(uintptr_t)a1);
     break;
   case SYS_NET_CONFIG:
-    ret = sys_net_config(
-        (struct net_config *)(uintptr_t)a1
-    );
+    ret = sys_net_config((struct net_config *)(uintptr_t)a1);
     break;
   case SYS_SOCKET:
     ret = sys_socket((int)a1, (int)a2, (int)a3);

@@ -9,8 +9,8 @@
 #include <memory/pmm.h>
 #include <memory/vmm.h>
 #include <net/arp.h>
-#include <net/eth.h>
 #include <net/dhcp.h>
+#include <net/eth.h>
 #include <net/netif.h>
 #include <net/netmon.h>
 #include <pci/pci.h>
@@ -26,9 +26,9 @@
 
 /* QEMU's slirp gateway is 10.0.2.2 and it serves a /24. Static addressing
  * until DHCP lands, at which point netif_set_ipv4 replaces all three. */
-static const u8 e1000_ipv4_addr[IPV4_ALEN]    = { };
-static const u8 e1000_ipv4_mask[IPV4_ALEN]    = { };
-static const u8 e1000_ipv4_gateway[IPV4_ALEN] = { };
+static const u8 e1000_ipv4_addr[IPV4_ALEN]    = {};
+static const u8 e1000_ipv4_mask[IPV4_ALEN]    = {};
+static const u8 e1000_ipv4_gateway[IPV4_ALEN] = {};
 static u64 next_mmio_virt                     = MMIO_VIRT_BASE;
 
 /* Causes that mean "the poll pass has something to do". */
@@ -231,11 +231,18 @@ static int e1000_tx(void *driver_data, const void *frame, u16 len) {
 }
 
 static int e1000_match(const struct device *dev) {
-  if (dev->bus != DEVICE_BUS_PCI)
+  if (dev->bus != DEVICE_BUS_PCI || dev->bus_info.pci.vendor != PCI_VENDOR_INTEL) {
     return 0;
+  }
 
-  return dev->bus_info.pci.vendor == PCI_VENDOR_INTEL &&
-         dev->bus_info.pci.device == PCI_DEVICE_INTEL_E1000;
+  switch (dev->bus_info.pci.device) {
+  case PCI_DEVICE_INTEL_E1000:
+  case PCI_DEVICE_INTEL_82545EM_COPPER:
+  case PCI_DEVICE_INTEL_82545EM_FIBER:
+    return 1;
+  default:
+    return 0;
+  }
 }
 
 static int e1000_init_hardware(struct e1000_dev *nic) {

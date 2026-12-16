@@ -24,11 +24,12 @@ int serial_init(void) {
   outb(COM1 + 4, 0x0B); /* RTS/DSR set, OUT2 (IRQ enable line)       */
   outb(COM1 + 4, 0x1E); /* loopback test mode                         */
   outb(COM1 + 0, 0xAE); /* send sentinel byte                         */
-  if (inb(COM1 + 0) != 0xAE) {
-    print_write_str("serial_init: loopback test failed\n");
-    return 1;
+  u8 resp = inb(COM1 + 0);
+  outb(COM1 + 4, 0x0F);
+  if (resp != 0xAE) {
+	  print_write_str("serial_init: loopback test failed\n");
+	  return 1;
   }
-  outb(COM1 + 4, 0x0F); /* back to normal mode                        */
   print_write_str("serial_init: loopback test passed\n");
   return 0;
 }

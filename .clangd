@@ -14,6 +14,8 @@ Diagnostics:
     - Wint-to-void-pointer-cast
     - Wunknown-pragmas
     - Wdiscarded-qualifiers
+	- hicpp-no-assembler
+    - portability-no-assembler
   ClangTidy:
     Add:
       - bugprone-*
