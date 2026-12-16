@@ -99,6 +99,11 @@ struct vfs_file {
    * fd layer owns it: the last release closes the file. Zero for files
    * the kernel opens for itself. */
   uint32_t fd_refs;
+  /* Why the last vfs_read stopped short of EOF: a negative errno set by the
+   * backend when a device failure ended the transfer early, 0 otherwise.
+   * vfs_read clears it first, so a short read followed by a read that
+   * returns 0 with this set is an I/O error, not end of file. */
+  int error;
 };
 /* Backend-only reference helpers: caller must already hold the VFS gate. */
 struct vfs_inode *vfs_inode_get(struct vfs_superblock *super, uint64_t number, uint8_t type,

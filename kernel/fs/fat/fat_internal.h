@@ -89,6 +89,24 @@ struct fat_cache_entry {
   u8 *data;
 };
 
+/* Where a recent transfer left a file in its cluster chain. The VFS rebuilds
+ * a fat_file for every read, and seeking walks the chain from its first
+ * cluster: without this, reading a file sequentially costs O(n^2) FAT
+ * lookups, and once the FAT outgrows the sector cache every read() streams
+ * it from the device again (a 1.5 GiB file off a CD read the FAT for ~20 GB).
+ * fat_seek resumes from the nearest hint at or before its target instead.
+ * Keyed by directory entry and first cluster; any FAT entry write (fat_set)
+ * empties the table, so a hint never names a cluster the chain has lost. */
+#define FAT_CHAIN_HINTS 8u
+
+struct fat_chain_hint {
+  u64 dir_offset;    /* the file's directory entry; 0 when the slot is empty */
+  u32 first_cluster; /* the chain the hint belongs to */
+  u32 index;         /* cluster number within the chain, from 0 */
+  u32 cluster;       /* the cluster at that index */
+  u32 stamp;         /* last use, for LRU replacement */
+};
+
 /* Memory-backed device for a volume that already sits in RAM (a Multiboot
  * module, a test image). The bytes stay the caller's; nothing is copied. */
 struct fat_memory_device {
@@ -121,6 +139,8 @@ struct fat_volume {
   u32 clock;
   struct fat_cache_entry cache[FAT_CACHE_ENTRIES];
   u8 *cache_memory;
+  struct fat_chain_hint hints[FAT_CHAIN_HINTS];
+  u32 hint_clock;
   struct fat_memory_device *memory; /* owned, for RAM-image volumes only */
   fat_sector_writer write_hook;     /* legacy test hook, FAT-sector LBAs */
 };
@@ -159,6 +179,8 @@ u32 cluster_eoc(const struct fat_volume *v);
 int cluster_is_eoc(const struct fat_volume *v, u32 value);
 int fat_get(struct fat_volume *v, u32 cluster, u32 *value);
 int fat_set(struct fat_volume *v, u32 cluster, u32 value);
+/* Record where `file` stands in its chain, for a later fat_seek. */
+void fat_chain_remember(const struct fat_file *file);
 int next_cluster(struct fat_volume *v, u32 cluster, u32 *next);
 struct fat_dir root_directory(const struct fat_volume *v);
 int dir_is_fixed_root(const struct fat_volume *v, struct fat_dir dir);

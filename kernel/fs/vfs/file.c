@@ -108,6 +108,8 @@ static const struct vfs_file_operations *regular_ops(struct vfs_file *file) {
 
 size_t vfs_read(struct vfs_file *file, void *buffer, size_t length) {
   VFS_GUARD();
+  if (file)
+    file->error = 0;
   const struct vfs_file_operations *ops = regular_ops(file);
   if (!ops || !ops->read || !buffer || !length)
     return 0;

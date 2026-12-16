@@ -374,6 +374,51 @@ static uint64_t free_bytes(const char *mount_path) {
   return 0;
 }
 
+/* Reading a long file front to back moves each byte once. The VFS rebuilds
+ * its FAT cursor on every read call; if that meant re-walking the chain from
+ * the first cluster, device traffic would grow with the square of the file
+ * once the FAT outgrows the sector cache, as it does here on the small-
+ * cluster geometries (20000 clusters of 512 bytes need 80 KiB of FAT32). */
+static void stream(const char *prefix, uint32_t cluster, struct file_disk *disk) {
+  char path[400];
+  join(path, sizeof(path), prefix, "/stream.bin");
+  uint64_t size = (uint64_t)cluster * 20000;
+  uint64_t room = free_bytes(prefix[0] ? prefix : "/") / 2;
+  if (size > room)
+    size = room;
+  if (size > 64ull << 20)
+    size = 64ull << 20;
+  size -= size % 4096;
+  static unsigned char chunk[65536], back[4096];
+  struct vfs_file file = {0};
+  check(vfs_create(path, &file) == 0, "create stream file");
+  for (uint64_t at = 0; at < size; at += sizeof(chunk)) {
+    size_t n = size - at < sizeof(chunk) ? (size_t)(size - at) : sizeof(chunk);
+    for (size_t i = 0; i < n; i += 4)
+      memcpy(chunk + i, &(uint32_t){(uint32_t)((at + i) / 4)}, 4);
+    check(vfs_write(&file, chunk, n) == n, "write stream file");
+  }
+  vfs_close(&file);
+
+  check(vfs_open(path, &file) == 0, "open stream file");
+  disk->bytes_read = 0;
+  int same         = 1;
+  for (uint64_t at = 0; at < size; at += sizeof(back)) {
+    if (vfs_read(&file, back, sizeof(back)) != sizeof(back)) {
+      same = 0;
+      break;
+    }
+    for (size_t i = 0; i < sizeof(back); i += 4)
+      same &= *(uint32_t *)(back + i) == (uint32_t)((at + i) / 4);
+  }
+  vfs_close(&file);
+  printf("stream: %llu KiB file read in 4 KiB calls, %llu KiB from the device\n",
+         (unsigned long long)(size >> 10), (unsigned long long)(disk->bytes_read >> 10));
+  check(same, "stream file reads back intact");
+  check(disk->bytes_read <= 2 * size + (1 << 20), "sequential read traffic is linear in size");
+  check(vfs_unlink(path) == 0, "remove stream file");
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) {
     fprintf(stderr, "usage: %s IMAGE [SECOND_IMAGE]\n", argv[0]);
@@ -424,6 +469,7 @@ int main(int argc, char **argv) {
   churn("", 4);
   verify_all("", "after churn");
   check(free_bytes("/") < free_before, "free space shrinks after writing");
+  stream("", cluster, &disk);
   printf("heap after workload: %zu bytes live, %zu peak\n", live_bytes - baseline, peak_bytes);
   check(live_bytes - baseline < 128 * 1024, "steady-state heap stays bounded");
 

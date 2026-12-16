@@ -36,6 +36,56 @@ int fat_truncate(struct fat_file *file) {
   return chain ? fat_impl_free_chain(file->volume, chain) : 0;
 }
 
+/* The chain index of the cluster `file` currently holds. At an exact cluster
+ * boundary at EOF the cursor keeps the preceding cluster (for appends), as
+ * fat_seek and fat_read both arrange. */
+static u32 chain_index(const struct fat_file *file, u32 bytes) {
+  u32 index = file->pos / bytes;
+  if (index && file->pos == file->size && file->pos % bytes == 0)
+    index--;
+  return index;
+}
+
+void fat_chain_remember(const struct fat_file *file) {
+  struct fat_volume *v = file ? file->volume : 0;
+  if (!v || !file->dir_offset || !cluster_is_valid(v, file->first_cluster) ||
+      !cluster_is_valid(v, file->cur_cluster))
+    return;
+  u32 index                    = chain_index(file, cluster_bytes(v));
+  struct fat_chain_hint *slot  = &v->hints[0];
+  for (u32 i = 0; i < FAT_CHAIN_HINTS; i++) {
+    struct fat_chain_hint *hint = &v->hints[i];
+    if (hint->dir_offset == file->dir_offset && hint->first_cluster == file->first_cluster) {
+      slot = hint;
+      break;
+    }
+    if (!hint->dir_offset || hint->stamp < slot->stamp)
+      slot = hint;
+  }
+  *slot = (struct fat_chain_hint){.dir_offset    = file->dir_offset,
+                                  .first_cluster = file->first_cluster,
+                                  .index         = index,
+                                  .cluster       = file->cur_cluster,
+                                  .stamp         = ++v->hint_clock};
+}
+
+/* The remembered cluster closest to, without passing, chain index `target`. */
+static int chain_recall(struct fat_file *file, u32 target, u32 *index, u32 *cluster) {
+  struct fat_volume *v = file->volume;
+  int found            = 0;
+  for (u32 i = 0; i < FAT_CHAIN_HINTS; i++) {
+    struct fat_chain_hint *hint = &v->hints[i];
+    if (hint->dir_offset != file->dir_offset || hint->first_cluster != file->first_cluster ||
+        hint->index > target || (found && hint->index <= *index))
+      continue;
+    *index   = hint->index;
+    *cluster = hint->cluster;
+    hint->stamp = ++v->hint_clock;
+    found    = 1;
+  }
+  return found;
+}
+
 /* Read data from an open file. */
 usize fat_read(struct fat_file *file, void *buffer, usize length) {
   if (!file || !file->volume || !buffer)
@@ -74,6 +124,8 @@ usize fat_read(struct fat_file *file, void *buffer, usize length) {
       file->cur_cluster = next;
     }
   }
+  if (total)
+    fat_chain_remember(file);
   return total;
 }
 
@@ -95,14 +147,19 @@ int fat_seek(struct fat_file *file, u32 position) {
   if (position == file->size && position % bytes == 0)
     skip--;
 
-  /* Walk the chain to the cluster containing the new position. */
-  while (skip--) {
+  /* Walk the chain to the cluster containing the new position, from the
+   * nearest remembered point when there is one. */
+  u32 at = 0, cluster;
+  if (file->dir_offset && chain_recall(file, skip, &at, &cluster))
+    file->cur_cluster = cluster;
+  for (u32 left = skip - at; left; left--) {
     u32 next;
     if (next_cluster(file->volume, file->cur_cluster, &next) != 0)
       return -1;
     file->cur_cluster = next;
   }
   file->pos = position;
+  fat_chain_remember(file);
   return 0;
 }
 

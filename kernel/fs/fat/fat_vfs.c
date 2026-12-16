@@ -151,12 +151,17 @@ static size_t read(struct vfs_file *file, void *buffer, size_t length) {
   struct fat_file fat;
   /* At or past EOF: nothing to read, and the position stays put. */
   i64 size = entry_size(file->node);
-  if (size < 0 || file->position >= (u64)size)
+  if (size < 0 || (file->position < (u64)size && cursor(file->node, file->position, &fat))) {
+    file->error = -EIO;
     return 0;
-  if (cursor(file->node, file->position, &fat))
+  }
+  if (file->position >= (u64)size)
     return 0;
   size_t count   = fat_read(&fat, buffer, length);
   file->position = fat.pos;
+  /* fat_read stops early only when the device or the chain failed. */
+  if (count < length && fat.pos < fat.size)
+    file->error = -EIO;
   return count;
 }
 /* Zero-fill from EOF up to `position`: a write after a seek past the end

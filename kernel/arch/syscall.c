@@ -1582,7 +1582,10 @@ static long sys_read(int fd, void *buf, usize n) {
   usize transfer        = n < available ? n : available;
   if (!user_buffer_ok(buf, transfer, 1))
     return -EFAULT;
-  return (long)vfs_read(file, buf, n);
+  /* Data read before a failure is returned as a short read; the call
+   * after it reports the failure instead of a false end of file. */
+  usize got = vfs_read(file, buf, n);
+  return got == 0 && file->error ? file->error : (long)got;
 }
 
 // static long sys_read(int fd, void *buf, usize n) {
@@ -3527,8 +3530,9 @@ static long sys_pread64(int fd, void *buf, usize n, long off) {
   if (rc != 0)
     return rc < 0 ? rc : -EIO;
   usize got = vfs_read(file, buf, transfer);
+  int read_error = file->error;
   vfs_seek(file, saved);
-  return (long)got;
+  return got == 0 && read_error ? read_error : (long)got;
 }
 
 static long sys_pwrite64(int fd, const void *buf, usize n, long off) {

@@ -94,6 +94,8 @@ int fat_get(struct fat_volume *v, u32 cluster, u32 *value) {
 int fat_set(struct fat_volume *v, u32 cluster, u32 value) {
   if (cluster >= v->cluster_limit)
     return -1;
+  /* Some chain is changing: no remembered position can be trusted. */
+  memset(v->hints, 0, sizeof(v->hints));
   u32 width = entry_width(v);
   for (u32 copy = 0; copy < v->fat_count; copy++) {
     u64 at = fat_entry_offset(v, copy, cluster);

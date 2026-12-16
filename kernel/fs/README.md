@@ -155,6 +155,18 @@ volume's size, so a FAT32 volume far larger than RAM mounts and works. A RAM
 image (the Multiboot root module, test images) is wrapped in a memory-backed
 `block_device` over the caller's bytes and runs the same code, uncopied.
 
+The VFS rebuilds a FAT cursor on every read, so each volume also remembers
+where up to 8 recent transfers stood in their cluster chains (`fat_chain_hint`
+in `fat/fat_internal.h`). A seek resumes from the nearest one instead of
+walking the chain from its first cluster, so reading a file front to back
+moves each byte once rather than re-reading the FAT on every call. Any FAT
+entry write clears the table. `make test-fat-block` checks the device traffic
+of a sequential read against the file's size.
+
+A device failure partway through a read returns the bytes read so far; the
+backend records `-EIO` in `vfs_file.error`, and `read`/`pread` return it on
+the next call instead of a false end of file (FAT sets it; ext2 does not yet).
+
 FAT is **write-through**: each write reaches the device before it returns, so
 the cache is never ahead of the disk, eviction never writes, and a machine that
 dies without syncing loses nothing already written. Sync is a device flush plus

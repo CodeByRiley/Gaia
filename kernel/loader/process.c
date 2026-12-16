@@ -360,7 +360,15 @@ static int load_image(const char *path, int argc, char *const argv[], int envc,
     goto fail;
   }
   usize read = fread(magic, 1, sizeof(magic), sniff);
+  int read_error = sniff->f.error;
   fclose(sniff);
+  if (read != sizeof(magic) && read_error) {
+    /* A disc pulled out from under the live layer, say: report the I/O
+     * failure rather than calling the file not an executable. */
+    log_write_string("process_spawn: cannot read executable", path, KERNEL, LOG_ERROR);
+    error = read_error;
+    goto fail;
+  }
 
   if (read == sizeof(magic) && magic[0] == 'M' && magic[1] == 'Z') {
     image->entry       = pe_load_process(path, image->pml4, &image->pe_process);
