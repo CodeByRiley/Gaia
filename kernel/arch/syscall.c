@@ -2849,9 +2849,20 @@ static long sys_proc_list(struct proc_info *out, long max) {
 static long sys_mem_stats(struct mem_stats *out) {
   if (!out || !user_buffer_ok(out, sizeof(*out), 1))
     return -EFAULT;
-  out->total_frames = pmm_usable_frames();
-  out->used_frames  = pmm_used_frames();
-  out->frame_size   = 4096;
+
+  u64 usable = pmm_usable_frames();
+  u64 total  = pmm_total_frames();
+  u64 used   = pmm_used_frames();
+
+  u64 free_frames = total >= used ? total - used : 0;
+
+  if (free_frames > usable)
+    free_frames = usable;
+
+  out->total_frames = usable;
+  out->used_frames  = usable - free_frames;
+  out->frame_size   = FRAME_SIZE;
+
   return 0;
 }
 

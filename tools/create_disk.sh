@@ -137,29 +137,30 @@ fi
 # Resolve a registered target's destination path.
 map_target() {
     case "$1" in
-        userspace/bin/shutdown/shutdown.elf) echo "system/bin/shutdown.elf" ;;
-        userspace/bin/heimdall/heimdall.elf) echo "system/bin/heimdall.elf" ;;
-        userspace/bin/diskinfo/diskinfo.elf) echo "system/bin/diskinfo.elf" ;;
-        userspace/bin/notepad/notepad.elf)   echo "system/bin/notepad.elf" ;;
-        userspace/bin/hermes/hermes.elf)     echo "system/bin/hermes.elf" ;;
-        userspace/bin/umount/umount.elf)     echo "system/bin/umount.elf" ;;
-        userspace/bin/lsdisk/lsdisk.elf)     echo "system/bin/lsdisk.elf" ;;
-        userspace/bin/reboot/reboot.elf)     echo "system/bin/reboot.elf" ;;
-        userspace/bin/pkill/pkill.elf)       echo "system/bin/pkill.elf" ;;
-        userspace/bin/plist/plist.elf)       echo "system/bin/plist.elf" ;;
-        userspace/bin/mount/mount.elf)       echo "system/bin/mount.elf" ;;
-        userspace/bin/sync/sync.elf)         echo "system/bin/sync.elf" ;;
-        userspace/bin/wipe/wipe.elf)         echo "system/bin/wipe.elf" ;;
-        userspace/bin/mkfs/mkfs.elf)         echo "system/bin/mkfs.elf" ;;
-        userspace/bin/diskutil/diskutil.elf) echo "system/bin/diskutil.elf" ;;
-        userspace/bin/tree/tree.elf)         echo "system/bin/tree.elf" ;;
-        userspace/bin/holyd.elf)             echo "system/bin/holyd.elf" ;;
-        userspace/bin/cat/cat.elf)           echo "system/bin/cat.elf" ;;
-        userspace/bin/chmod/chmod.elf)       echo "system/bin/chmod.elf" ;;
-        userspace/bin/sh/sh.elf)             echo "system/bin/sh.elf" ;;
-        userspace/bin/netd/netd.elf)         echo "system/bin/netd.elf" ;;
-        userspace/bin/ls/ls.elf)             echo "system/bin/ls.elf" ;;
-        build/userspace/pe/shims/*.dll)      echo "system/win32/${1##*/}" ;;
+        userspace/bin/shutdown/shutdown.elf) 		 echo "system/bin/shutdown.elf" ;;
+        userspace/bin/heimdall/heimdall.elf) 		 echo "system/bin/heimdall.elf" ;;
+        userspace/bin/diskinfo/diskinfo.elf) 		 echo "system/bin/diskinfo.elf" ;;
+        userspace/bin/notepad/notepad.elf)   		 echo "system/bin/notepad.elf" ;;
+        userspace/bin/hermes/hermes.elf)     		 echo "system/bin/hermes.elf" ;;
+        userspace/bin/umount/umount.elf)     		 echo "system/bin/umount.elf" ;;
+        userspace/bin/lsdisk/lsdisk.elf)     		 echo "system/bin/lsdisk.elf" ;;
+        userspace/bin/reboot/reboot.elf)     		 echo "system/bin/reboot.elf" ;;
+        userspace/bin/pkill/pkill.elf)       		 echo "system/bin/pkill.elf" ;;
+        userspace/bin/plist/plist.elf)       		 echo "system/bin/plist.elf" ;;
+        userspace/bin/mount/mount.elf)       		 echo "system/bin/mount.elf" ;;
+        userspace/bin/sync/sync.elf)         		 echo "system/bin/sync.elf" ;;
+        userspace/bin/wipe/wipe.elf)         		 echo "system/bin/wipe.elf" ;;
+        userspace/bin/mkfs/mkfs.elf)         		 echo "system/bin/mkfs.elf" ;;
+        userspace/bin/diskutil/diskutil.elf) 		 echo "system/bin/diskutil.elf" ;;
+        userspace/bin/tree/tree.elf)         		 echo "system/bin/tree.elf" ;;
+        userspace/bin/holyd.elf)             		 echo "system/bin/holyd.elf" ;;
+        userspace/bin/cat/cat.elf)           		 echo "system/bin/cat.elf" ;;
+        userspace/bin/chmod/chmod.elf)       		 echo "system/bin/chmod.elf" ;;
+        userspace/bin/sh/sh.elf)             		 echo "system/bin/sh.elf" ;;
+        userspace/bin/netd/netd.elf)         		 echo "system/bin/netd.elf" ;;
+        userspace/bin/ls/ls.elf)             		 echo "system/bin/ls.elf" ;;
+        userspace/bin/sysinfo/sysinfo.elf)   		 echo "system/bin/sysinfo.elf" ;;
+        build/userspace/pe/shims/*.dll)      		 echo "system/win32/${1##*/}" ;;
         userspace/bin/*.elf|userspace/bin/*.exe) echo "usr/bin/${1##*/}" ;;
         *) return 1 ;;
     esac

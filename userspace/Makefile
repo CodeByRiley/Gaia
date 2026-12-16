@@ -39,7 +39,7 @@ PE_LIB_C_OBJS := $(filter-out lib/crt0_pe.pe.o, $(PE_LIB_OBJS))
 LIB_OBJS := lib/crt0.o lib/syscall_asm.o lib/syscall.o lib/syscall_posix.o lib/event.o lib/wm.o lib/app.o lib/process.o \
             lib/printf.o lib/malloc.o lib/stdio.o lib/stdio_extra.o lib/string.o lib/keymap.o lib/console.o \
             lib/stdlib_extra.o lib/string_extra.o lib/errno.o lib/stat.o lib/bmp.o lib/gfx.o lib/ui.o \
-            lib/damage.o lib/page_alloc.o lib/pthread.o lib/time_stub.o
+            lib/damage.o lib/page_alloc.o lib/pthread.o lib/time_stub.o lib/array.o
 
 TTF_OBJS := lib/ttf.o
 
@@ -64,7 +64,7 @@ MUSL_LIBC     := $(MUSL_DIR)/lib/libc.a
 LIBGAIA_SRCS := lib/syscall.c lib/event.c lib/wm.c lib/app.c lib/process.c \
                lib/gfx.c lib/ui.c lib/ttf.c \
                lib/bmp.c lib/damage.c lib/page_alloc.c lib/keymap.c \
-               lib/console.c lib/time_stub.c
+               lib/console.c lib/time_stub.c lib/array.c
 LIBGAIA_COBJS := $(LIBGAIA_SRCS:.c=.gaia.o)
 # syscall_asm.o is assembly and identical either way , reuse it rather than
 # assembling a second copy.

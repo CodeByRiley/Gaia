@@ -16,6 +16,26 @@
 
 extern char **environ;
 
+struct applet {
+  const char *name;
+  const char *path;
+};
+
+static const struct applet applets[] = {
+    {"df",   "/system/bin/sysinfo.elf"},
+    {"du",   "/system/bin/sysinfo.elf"},
+    {"free", "/system/bin/sysinfo.elf"},
+};
+
+static const struct applet *find_applet(const char *name) {
+  for (size_t i = 0; i < sizeof(applets) / sizeof(applets[0]); i++) {
+    if (!strcmp(name, applets[i].name))
+      return &applets[i];
+  }
+
+  return NULL;
+}
+
 /* Resolve argv[0] as an ELF path and run it.
  *
  *   - Searches a small PATH for bare names.
@@ -31,24 +51,37 @@ extern char **environ;
  * execve copies path and argv before posix_spawn returns. */
 static char *prepare_argv(int argc, char **argv, char ***child_out) {
   if (argc < 1 || !argv[0] || !argv[0][0])
-    return 0;
-  static char fixed[256];
-  if (process_resolve(argv[0], shell_exec_path(), fixed, sizeof(fixed)) != 0)
-    return 0;
+    return NULL;
 
-  /* argv[0] is the resolved path. GCC derives its install prefix from
-   * argv[0] and, handed a bare "gcc", looked for cc1 relative to the
-   * current directory. The kernel names the process from the path, so ps
-   * is unaffected. */
+  static char fixed[256];
   static char *child_argv[16];
-  int n           = 0;
-  child_argv[n++] = fixed;
-  for (int j = 1; j < argc && n < 15; j++) {
-    child_argv[n++] = argv[j];
+
+  const struct applet *applet = NULL;
+
+  // Prefer ordinary executable resolution.
+  if (process_resolve(argv[0], shell_exec_path(), fixed, sizeof(fixed)) != 0) {
+    applet = find_applet(argv[0]);
+
+    if (!applet)
+      return NULL;
+
+    if (process_resolve(applet->path, shell_exec_path(), fixed, sizeof(fixed)) != 0)
+      return NULL;
   }
-  child_argv[n] = 0;
+
+  int n = 0;
+
+  // Preserve the applet name for multi-call dispatch.
+  // Ordinary programs retain their resolved argv[0].
+  child_argv[n++] = applet ? argv[0] : fixed;
+
+  for (int j = 1; j < argc && n < 15; j++)
+    child_argv[n++] = argv[j];
+
+  child_argv[n] = NULL;
 
   *child_out = child_argv;
+
   return fixed;
 }
 
