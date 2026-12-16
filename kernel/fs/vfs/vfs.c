@@ -3,6 +3,8 @@
 
 static const struct vfs_filesystem *filesystems[VFS_MAX_FILESYSTEMS];
 static struct vfs_mount mounts[VFS_MAX_MOUNTS];
+/* The read-only layer under the root mount, or NULL; see vfs_set_underlay. */
+static struct vfs_mount *underlay;
 
 void vfs_init(void) {
   VFS_GUARD();
@@ -272,6 +274,10 @@ int vfs_unmount(const char *path) {
       return -EBUSY;
   if (mount->super.filesystem->sync && mount->super.filesystem->sync(&mount->super))
     return -EIO;
+  /* Either layer going away ends the arrangement; nothing holds an inode of
+   * the lower one now, or the check above would have refused. */
+  if (mount == underlay || !strcmp(name, "/"))
+    underlay = 0;
   release_super(&mount->super);
   memset(mount, 0, sizeof(*mount));
   return 0;
@@ -324,6 +330,38 @@ int vfs_mount_describe(size_t slot, struct vfs_mount_info *out) {
     out->free_bytes  = 0;
   }
   return 0;
+}
+
+int vfs_set_underlay(const char *path) {
+  VFS_GUARD();
+  if (!path) {
+    underlay = 0;
+    return 0;
+  }
+  char name[VFS_PATH_MAX];
+  if (mount_name(path, name) || !strcmp(name, "/"))
+    return -EINVAL;
+  struct vfs_mount *mount = vfs_find_mount(name);
+  if (!mount)
+    return -ENOENT;
+  if (!vfs_find_mount("/"))
+    return -ENODEV;
+  underlay = mount;
+  return 0;
+}
+
+struct vfs_mount *vfs_underlay_of(const struct vfs_mount *mount) {
+  vfs_assert_locked();
+  if (!underlay || !mount || mount == underlay || strcmp(mount->path, "/"))
+    return 0;
+  return underlay;
+}
+
+int vfs_file_writable(struct vfs_file *file) {
+  VFS_GUARD();
+  if (!file || !file->node)
+    return -EBADF;
+  return file->node->super->read_only ? -EROFS : 0;
 }
 
 int vfs_file_sync(struct vfs_file *file) {

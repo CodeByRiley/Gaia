@@ -1493,7 +1493,12 @@ static long open_resolved(const char *resolved, int flags, u32 mode) {
     return -ENOTDIR;
   }
 
-  if (rc != 0 && (flags & O_CREAT)) {
+  /* A file on a read-only volume (the live medium's extended layer) opens for
+   * reading only; saying so now beats a write that quietly moves nothing. */
+  if (rc == 0 && ((flags & O_ACCMODE) != 0 || (flags & O_TRUNC)))
+    rc = vfs_file_writable(f);
+
+  if (rc != 0 && rc != -EROFS && (flags & O_CREAT)) {
     rc = vfs_create(resolved, f);
     if (rc == 0)
       rc = (int)apply_creation_mode(vfs_file_chmod(f, creation_mode(mode)));

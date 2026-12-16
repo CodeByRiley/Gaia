@@ -197,7 +197,7 @@ VFS_HOST_SRCS := kernel/fs/vfs/vfs.c kernel/fs/vfs/namei.c kernel/fs/vfs/file.c 
 		kernel/fs/vfs/lock.c tests/vfs_lock_host.c
 VFS_HOST_TESTS := $(addprefix $(HOST_TEST_DIR)/,vfs_test.exe fat_directory_test.exe \
 		fat_device_test.exe ext2_vfs_test.exe ext2_device_test.exe stdio_mode_test.exe \
-		vfs_serialization_test.exe)
+		vfs_serialization_test.exe vfs_underlay_test.exe)
 $(VFS_HOST_TESTS): HOST_TEST_CFLAGS += -DVFS_HOST_TEST -pthread
 $(VFS_HOST_TESTS): kernel/fs/vfs/lock.h kernel/sched/sched.h tests/vfs_lock_host.h
 FAT_HOST_SRCS := kernel/fs/fat/fat.c kernel/fs/fat/fat_mount.c \
@@ -215,6 +215,7 @@ HOST_TEST_BINS := \
 	$(HOST_TEST_DIR)/process_pml4_test.exe \
 	$(HOST_TEST_DIR)/fat_directory_test.exe \
 	$(HOST_TEST_DIR)/fat_device_test.exe \
+	$(HOST_TEST_DIR)/vfs_underlay_test.exe \
 	$(HOST_TEST_DIR)/ext2_vfs_test.exe \
 	$(HOST_TEST_DIR)/ext2_device_test.exe \
 	$(HOST_TEST_DIR)/usb_storage_test.exe \
@@ -270,6 +271,13 @@ $(HOST_TEST_DIR)/fat_device_test.exe: tests/fat_device_test.c \
 		kernel/drivers/storage/block.h | $(HOST_TEST_DIR)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -idirafter kernel \
 		tests/fat_device_test.c $(FAT_HOST_SRCS) $(VFS_HOST_SRCS) \
+		$(HOST_KERNEL_STUBS) -o $@
+
+$(HOST_TEST_DIR)/vfs_underlay_test.exe: tests/vfs_underlay_test.c \
+		$(HOST_KERNEL_STUBS) $(FAT_HOST_SRCS) $(VFS_HOST_SRCS) \
+		$(FS_HOST_HEADERS) kernel/drivers/storage/block.h | $(HOST_TEST_DIR)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -idirafter kernel \
+		tests/vfs_underlay_test.c $(FAT_HOST_SRCS) $(VFS_HOST_SRCS) \
 		$(HOST_KERNEL_STUBS) -o $@
 
 $(HOST_TEST_DIR)/ext2-base.img: tools/create_ext2_test_image.sh \
@@ -356,6 +364,7 @@ test-storage: test-fs $(HOST_TEST_DIR)/usb_storage_test.exe \
 .PHONY: test-fs
 test-fs: $(HOST_TEST_DIR)/vfs_test.exe $(HOST_TEST_DIR)/fat_directory_test.exe \
 		$(HOST_TEST_DIR)/fat_device_test.exe \
+		$(HOST_TEST_DIR)/vfs_underlay_test.exe \
 		$(HOST_TEST_DIR)/vfs_serialization_test.exe \
 		$(HOST_TEST_DIR)/ext2_device_test.exe \
 		$(HOST_TEST_DIR)/ext2_vfs_test.exe $(HOST_TEST_DIR)/stdio_mode_test.exe
@@ -367,6 +376,7 @@ test-fs: $(HOST_TEST_DIR)/vfs_test.exe $(HOST_TEST_DIR)/fat_directory_test.exe \
 	done
 	$(HOST_TEST_DIR)/fat_directory_test.exe
 	$(HOST_TEST_DIR)/fat_device_test.exe
+	$(HOST_TEST_DIR)/vfs_underlay_test.exe
 	$(HOST_TEST_DIR)/ext2_vfs_test.exe
 	$(HOST_TEST_DIR)/ext2_device_test.exe
 	$(HOST_TEST_DIR)/stdio_mode_test.exe

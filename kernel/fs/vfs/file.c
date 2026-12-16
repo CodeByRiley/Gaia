@@ -68,7 +68,13 @@ int vfs_create(const char *path, struct vfs_file *file) {
   struct vfs_inode *dir   = parent.entry->inode;
   struct vfs_inode *inode = 0;
   result                  = trailing ? -ENOTDIR : -EROFS;
-  if (!trailing && dir->operations->create && !dir->operations->create(dir, name, &inode)) {
+  /* Only the read-only layer has this name; a root copy would shadow it. */
+  struct vfs_inode *existing = 0;
+  int upper_has              = dir->operations->lookup && !dir->operations->lookup(dir, name, &existing);
+  vfs_inode_put(existing);
+  if (!trailing && !upper_has && vfs_path_in_underlay(&parent))
+    result = -EROFS;
+  else if (!trailing && dir->operations->create && !dir->operations->create(dir, name, &inode)) {
     result = open_inode(inode, parent.entry->mount, file);
     /* create's directory entry is new: roll it back if opening fails. */
     if (result && dir->operations->unlink)
@@ -198,12 +204,56 @@ static long virtual_mount_entry(const struct vfs_path *path, uint32_t *index,
   return 0;
 }
 
+/* Second phase for a root directory with an underlay: the entries of the
+ * same directory in the read-only layer, minus the names the root already
+ * listed and the mountpoints the last phase will. The lower backend's cookie
+ * lives in the low 30 bits, which every Gaia backend's directory fits. */
+#define VFS_READDIR_LOWER_PHASE 0x40000000u
+#define VFS_READDIR_COOKIE_MASK 0x3FFFFFFFu
+
+static long lower_entry(const struct vfs_path *path, uint32_t *index, struct vfs_dirent *out) {
+  const struct vfs_mount *lower = vfs_underlay_of(path->entry->mount);
+  struct vfs_inode *dir         = 0;
+  if (!lower || vfs_lower_lookup(lower, path->name, &dir))
+    return 0;
+  long result = 0;
+  if (dir->type == VFS_NODE_DIRECTORY) {
+    uint32_t cookie = *index & VFS_READDIR_COOKIE_MASK;
+    for (;;) {
+      result = iterate(dir, &cookie, out);
+      if (result <= 0 || cookie > VFS_READDIR_COOKIE_MASK) {
+        if (result > 0)
+          result = 0; /* a cookie this layout cannot carry ends the phase */
+        break;
+      }
+      if (!strcmp(out->name, ".") || !strcmp(out->name, "..") ||
+          backing_has_child(path->entry->inode, out->name) ||
+          vfs_mount_child_named(path->name, out->name))
+        continue;
+      break;
+    }
+    if (result >= 0)
+      *index = VFS_READDIR_LOWER_PHASE | cookie;
+  }
+  vfs_inode_put(dir);
+  return result;
+}
+
 static long read_dir_one_locked(const struct vfs_path *path, uint32_t *index,
                                 struct vfs_dirent *out) {
   if (*index & VFS_READDIR_MOUNT_PHASE)
     return virtual_mount_entry(path, index, out);
 
-  long result = iterate(path->entry->inode, index, out);
+  long result;
+  if (*index & VFS_READDIR_LOWER_PHASE) {
+    result = lower_entry(path, index, out);
+    if (result != 0)
+      return result;
+    *index = VFS_READDIR_MOUNT_PHASE;
+    return virtual_mount_entry(path, index, out);
+  }
+
+  result = iterate(path->entry->inode, index, out);
   if (result > 0) {
     /* A mount hides an entry of the same name, including an unusual file
      * used as a mountpoint, so report the mounted root as a directory. */
@@ -212,12 +262,16 @@ static long read_dir_one_locked(const struct vfs_path *path, uint32_t *index,
     return result;
   }
   if (result == 0) {
-    /* Preserve a backend-only EOF cookie when this directory has no
-     * mount overlay. Existing callers then observe exactly the same
-     * cookie sequence they did before mountpoint enumeration existed. */
+    /* Preserve a backend-only EOF cookie when this directory has no lower
+     * layer or mount overlay. Existing callers then observe exactly the same
+     * cookie sequence they did before either existed. */
     uint32_t backend_eof = *index;
-    *index               = VFS_READDIR_MOUNT_PHASE;
-    result               = virtual_mount_entry(path, index, out);
+    *index               = VFS_READDIR_LOWER_PHASE;
+    result               = lower_entry(path, index, out);
+    if (result != 0)
+      return result;
+    *index = VFS_READDIR_MOUNT_PHASE;
+    result = virtual_mount_entry(path, index, out);
     if (result == 0)
       *index = backend_eof;
     return result;

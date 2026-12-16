@@ -127,6 +127,17 @@ int vfs_mount_auto(const char *mountpoint, void *image, size_t size, const char 
 int vfs_attach(const char *mountpoint, const char *filesystem, void *context);
 int vfs_attach_auto(const char *mountpoint, void *context, const char **mounted_type);
 int vfs_unmount(const char *mountpoint);
+/* Make the volume mounted at `mountpoint` a read-only layer UNDER the root
+ * mount: a name the root does not have is looked up at the same absolute path
+ * in that volume, and directory listings of the root merge its entries in.
+ * This is how a live system keeps its essential files in RAM and the rest on
+ * the boot medium under one namespace (kernel/fs/livemedia.c). It is not an
+ * overlay filesystem: nothing is copied up, there are no whiteouts, and a
+ * name that only the lower layer has cannot be created, removed or written
+ * (EROFS / EEXIST). The root's own entries always win. NULL clears it;
+ * unmounting either layer clears it too. 0, or -EINVAL for "/" or a bad
+ * path, -ENOENT when nothing is mounted there, -ENODEV with no root. */
+int vfs_set_underlay(const char *mountpoint);
 int vfs_sync_all(void);
 int vfs_device_mounted(const void *context);
 /* Snapshot of one mount-table slot. `device_context` is the transport the
@@ -141,6 +152,8 @@ struct vfs_mount_info {
  * walk visits slots 0..VFS_MAX_MOUNTS-1 and skips the holes. */
 int vfs_mount_describe(size_t slot, struct vfs_mount_info *out);
 int vfs_file_sync(struct vfs_file *file);
+/* 0 when `file` may be written, -EROFS when its volume is read-only. */
+int vfs_file_writable(struct vfs_file *file);
 int vfs_open(const char *path, struct vfs_file *file);
 int vfs_create(const char *path, struct vfs_file *file);
 void vfs_close(struct vfs_file *file);

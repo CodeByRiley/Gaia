@@ -41,6 +41,41 @@ static int push_entry(struct vfs_path *path, struct vfs_inode *inode,
   return 0;
 }
 
+int vfs_lower_lookup(const struct vfs_mount *lower, const char *path, struct vfs_inode **out) {
+  vfs_assert_locked();
+  *out                    = 0;
+  struct vfs_inode *inode = vfs_inode_ref(lower->super.root);
+  for (const char *at = path; *at;) {
+    if (*at == '/') {
+      at++;
+      continue;
+    }
+    const char *end = at;
+    while (*end && *end != '/')
+      end++;
+    char name[VFS_NAME_MAX + 1];
+    size_t count = (size_t)(end - at);
+    if (count > VFS_NAME_MAX || inode->type != VFS_NODE_DIRECTORY || !inode->operations ||
+        !inode->operations->lookup) {
+      vfs_inode_put(inode);
+      return count > VFS_NAME_MAX ? -ENAMETOOLONG : -ENOENT;
+    }
+    memcpy(name, at, count);
+    name[count]             = 0;
+    struct vfs_inode *child = 0;
+    int missing             = inode->operations->lookup(inode, name, &child);
+    vfs_inode_put(inode);
+    if (missing || !child) {
+      vfs_inode_put(child);
+      return -ENOENT;
+    }
+    inode = child;
+    at    = end;
+  }
+  *out = inode;
+  return 0;
+}
+
 int vfs_lookup(const char *path, struct vfs_path *out) {
   vfs_assert_locked();
   if (!out)
@@ -104,8 +139,14 @@ int vfs_lookup(const char *path, struct vfs_path *out) {
         goto fail;
       }
       if (dir->operations->lookup(dir, name, &child)) {
-        result = -ENOENT;
-        goto fail;
+        /* Not in the root: the read-only layer under it may have it at the
+         * same path. From there on the walk stays inside that layer. */
+        const struct vfs_mount *lower = vfs_underlay_of(mount);
+        if (!lower || vfs_lower_lookup(lower, out->name, &child)) {
+          result = -ENOENT;
+          goto fail;
+        }
+        mount = lower;
       }
     }
     if (!child) {
@@ -226,6 +267,16 @@ int vfs_file_chmod(struct vfs_file *file, uint32_t permissions) {
   return setmode_locked(file->node, permissions);
 }
 
+int vfs_path_in_underlay(const struct vfs_path *parent) {
+  vfs_assert_locked();
+  const struct vfs_mount *lower = vfs_underlay_of(parent->entry->mount);
+  struct vfs_inode *inode       = 0;
+  if (!lower || vfs_lower_lookup(lower, parent->name, &inode))
+    return 0;
+  vfs_inode_put(inode);
+  return 1;
+}
+
 enum name_operation { CREATE_DIRECTORY, REMOVE_FILE, REMOVE_DIRECTORY };
 
 /* Does directory `dir` hold anything besides "." and ".."? Answered here,
@@ -265,6 +316,8 @@ static int change_name(const char *path, enum name_operation operation) {
      * which a backend's bare failure cannot say. */
     if (ops->lookup && !ops->lookup(dir, name, &target))
       result = -EEXIST;
+    else if (vfs_path_in_underlay(&parent))
+      result = -EEXIST;
     else if (ops->mkdir)
       result = ops->mkdir(dir, name) ? -EIO : 0;
   } else if (ops->lookup && !ops->lookup(dir, name, &target)) {
@@ -291,7 +344,8 @@ static int change_name(const char *path, enum name_operation operation) {
         result = ops->rmdir(dir, name) ? -EIO : 0;
     }
   } else {
-    result = -ENOENT;
+    /* A name only the read-only layer has exists, but cannot go. */
+    result = vfs_path_in_underlay(&parent) ? -EROFS : -ENOENT;
   }
   vfs_inode_put(target);
   vfs_path_put(&parent);
