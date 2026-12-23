@@ -1,7 +1,15 @@
 [
   {
-    "label": "Create Disk",
-    "command": "cd \"$HOME/gaia-src\" && bash tools/create_disk.sh",
+    "label": "Create FAT32 Disk",
+    "command": "cd \"$HOME/gaia-src\" && PATH=\"$HOME/opt/gaia/bin:$PATH\" make -j$(nproc) disk-image ROOTFS_TYPE=fat",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "show_summary": true,
+    "show_command": true
+  },
+  {
+    "label": "Create EXT2 Disk",
+    "command": "cd \"$HOME/gaia-src\" && PATH=\"$HOME/opt/gaia/bin:$PATH\" make -j$(nproc) disk-image ROOTFS_TYPE=ext2",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "show_summary": true,

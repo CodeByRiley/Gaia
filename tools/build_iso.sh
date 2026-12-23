@@ -12,7 +12,7 @@ kernel=dist/x86_64/kernel.bin
 # DISK_IMAGE is what GRUB loads into RAM as the "rootfs" module: the
 # essential image for a streamed or minimal ISO, the whole distribution for
 # a monolithic one.
-disk="${DISK_IMAGE:-build/disk.img}"
+disk="${DISK_IMAGE:?DISK_IMAGE must be provided}"
 # EXTENDED_IMAGE, when set, is stored on the ISO as /boot/extended.img and is
 # NOT a Multiboot2 module: the kernel finds the medium again after boot and
 # mounts the image read-only from it (kernel/fs/livemedia.h).
@@ -144,8 +144,9 @@ echo "Project directory: $(pwd)"
 echo "GRUB BIOS dir:     $grub_bios_dir"
 echo "GRUB EFI dir:      $grub_efi_dir"
 
-# Legacy BIOS Eltorito Boot Image
+# Legacy BIOS El Torito boot image.
 rm -f "$core_img"
+
 "$grub_mkimage" \
     -d "$grub_bios_dir" \
     -O i386-pc \
@@ -153,27 +154,36 @@ rm -f "$core_img"
     -p /boot/grub \
     biosdisk iso9660 normal search search_fs_file multiboot2 all_video
 
-[ -s "$core_img" ] || die "grub-mkimage produced an empty BIOS core image"
+[ -s "$core_img" ] ||
+    die "grub-mkimage produced an empty BIOS core image"
 
-cat "$grub_bios_dir/cdboot.img" "$core_img" > "$iso_dir/boot/grub/eltorito.img"
+cat "$grub_bios_dir/cdboot.img" "$core_img" \
+    > "$iso_dir/boot/grub/eltorito.img"
+
 rm -f "$core_img"
 
-# BOOTX64.EFI is the removable-media fallback filename mandated by UEFI.
-# Embedding grub.cfg lets GRUB start without depending on firmware-specific
-# access to the ISO filesystem.  The config then searches for the ISO itself.
+# UEFI bootloader with only the required GRUB modules.
 "$grub_mkstandalone" \
     -d "$grub_efi_dir" \
     -O x86_64-efi \
+    --install-modules="normal boot iso9660 search search_fs_file multiboot2 all_video fat ext2 part_gpt part_msdos" \
+    --modules="iso9660 fat ext2" \
+    --locales="" \
+    --themes="" \
+    --fonts="" \
     -o "$iso_dir/EFI/BOOT/BOOTX64.EFI" \
     "boot/grub/grub.cfg=$iso_dir/boot/grub/grub.cfg"
+
 ls -lh "$iso_dir/EFI/BOOT/BOOTX64.EFI"
-# Pack the loader into an 8 MiB FAT image for the UEFI El Torito entry.  A
-# standalone GRUB can exceed the traditional 1.44 MiB floppy image size.
+
+# Allocate enough space for the EFI executable and FAT overhead.
 rm -f "$efi_img"
+
 efi_bytes=$(stat -c %s "$iso_dir/EFI/BOOT/BOOTX64.EFI")
 efi_mib=$(( (efi_bytes + 1048575) / 1048576 + 4 ))
 
 truncate -s "${efi_mib}M" "$efi_img"
+
 mformat -i "$efi_img" ::
 mmd -i "$efi_img" ::/EFI ::/EFI/BOOT
 mcopy -i "$efi_img" "$iso_dir/EFI/BOOT/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
