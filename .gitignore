@@ -42,6 +42,8 @@ __pycache__/
 *.user
 *.suo
 
+/ignored/
+
 # Temporary and backup files
 *.bak
 *.old
