@@ -1,4 +1,4 @@
-# I FUCKING HATE MAKE IT IS THE WORST BUILD SYSTEM EVER
+# only god knows why people still use make
 rwildcard = $(foreach d,$(wildcard $1*),$(call rwildcard,$d/,$2) $(filter $(subst *,%,$2),$d))
 
 # Kernel C sources and their headers live together under kernel/<subsystem>/.

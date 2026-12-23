@@ -28,13 +28,35 @@ efi_img=build/efi.img
 
 die() { printf 'build_iso: %s\n' "$@" >&2; exit 1; }
 
-# fail fast, with messages that name required dependencies
-for tool in grub-mkimage grub-mkstandalone xorriso mformat mmd mcopy; do
-    command -v "$tool" >/dev/null || die \
-        "$tool not found on PATH" \
+resolve_tool() {
+    local candidate
+    for candidate in "$@"; do
+        if command -v "$candidate" >/dev/null 2>&1; then
+            command -v "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+dep_hint() {
+    local label="$1"
+    die \
+        "$label not found on PATH" \
         "  Debian/Ubuntu: sudo apt install grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools" \
         "  Fedora:        sudo dnf install grub2-pc-modules grub2-efi-x64-modules grub2-tools xorriso mtools" \
         "  Arch:          sudo pacman -S grub libisoburn mtools"
+}
+
+# fail fast, with messages that name required dependencies
+grub_mkimage="$(resolve_tool grub-mkimage grub2-mkimage || true)"
+[ -n "$grub_mkimage" ] || dep_hint "grub-mkimage / grub2-mkimage"
+
+grub_mkstandalone="$(resolve_tool grub-mkstandalone grub2-mkstandalone || true)"
+[ -n "$grub_mkstandalone" ] || dep_hint "grub-mkstandalone / grub2-mkstandalone"
+
+for tool in xorriso mformat mmd mcopy; do
+    command -v "$tool" >/dev/null || dep_hint "$tool"
 done
 
 # locate GRUB modules
@@ -59,7 +81,7 @@ done
 
 [ -n "$grub_bios_dir" ] || die \
     "no i386-pc GRUB module directory found" \
-    "  Install grub-pc-bin or set GRUB_BIOS_DIR=/path/to/grub/i386-pc."
+    "  Install grub-pc-bin (or grub2-pc-modules on Fedora) or set GRUB_BIOS_DIR=/path/to/grub/i386-pc."
 
 grub_efi_candidates=()
 [ -n "${GRUB_EFI_DIR:-}" ] && grub_efi_candidates+=("$GRUB_EFI_DIR")
@@ -79,7 +101,7 @@ done
 
 [ -n "$grub_efi_dir" ] || die \
     "no x86_64-efi GRUB module directory found" \
-    "  Install grub-efi-amd64-bin or set GRUB_EFI_DIR=/path/to/grub/x86_64-efi."
+    "  Install grub-efi-amd64-bin (or grub2-efi-x64-modules on Fedora) or set GRUB_EFI_DIR=/path/to/grub/x86_64-efi."
 
 [ -f "$template_dir/boot/grub/grub.cfg" ] || die "$template_dir/boot/grub/grub.cfg is missing"
 
@@ -124,7 +146,7 @@ echo "GRUB EFI dir:      $grub_efi_dir"
 
 # Legacy BIOS Eltorito Boot Image
 rm -f "$core_img"
-grub-mkimage \
+"$grub_mkimage" \
     -d "$grub_bios_dir" \
     -O i386-pc \
     -o "$core_img" \
@@ -139,16 +161,19 @@ rm -f "$core_img"
 # BOOTX64.EFI is the removable-media fallback filename mandated by UEFI.
 # Embedding grub.cfg lets GRUB start without depending on firmware-specific
 # access to the ISO filesystem.  The config then searches for the ISO itself.
-grub-mkstandalone \
+"$grub_mkstandalone" \
     -d "$grub_efi_dir" \
     -O x86_64-efi \
     -o "$iso_dir/EFI/BOOT/BOOTX64.EFI" \
     "boot/grub/grub.cfg=$iso_dir/boot/grub/grub.cfg"
-
+ls -lh "$iso_dir/EFI/BOOT/BOOTX64.EFI"
 # Pack the loader into an 8 MiB FAT image for the UEFI El Torito entry.  A
 # standalone GRUB can exceed the traditional 1.44 MiB floppy image size.
 rm -f "$efi_img"
-truncate -s 8M "$efi_img"
+efi_bytes=$(stat -c %s "$iso_dir/EFI/BOOT/BOOTX64.EFI")
+efi_mib=$(( (efi_bytes + 1048575) / 1048576 + 4 ))
+
+truncate -s "${efi_mib}M" "$efi_img"
 mformat -i "$efi_img" ::
 mmd -i "$efi_img" ::/EFI ::/EFI/BOOT
 mcopy -i "$efi_img" "$iso_dir/EFI/BOOT/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI

@@ -103,7 +103,9 @@ endif
 # ffi.c is portable and calls the ffi_platform.h host; exactly one host is
 # linked. ffi_win32.c is the one for the standalone Windows build and needs
 # windows.h, so the wildcard has to drop it rather than pick it up here.
-HOLYD_SOURCES := $(filter-out $(HOLYD_SRC_DIR)/ffi_win32.c, \
+HOLYD_SOURCES := $(filter-out \
+                   $(HOLYD_SRC_DIR)/ffi_win32.c \
+                   $(HOLYD_SRC_DIR)/ffi_linux.c, \
                    $(wildcard $(HOLYD_SRC_DIR)/*.c)) \
                  $(wildcard $(HOLYD_SRC_DIR)/lexer/*.c) \
                  $(wildcard $(HOLYD_SRC_DIR)/parser/*.c) \

@@ -1,7 +1,7 @@
 [
-	{
+  {
     "label": "Create Disk",
-    "command": "wsl bash -lc 'cd /mnt/e/Projects/Weird/Gaia && .\\tools\\create_disk.sh'",
+    "command": "cd \"$HOME/gaia-src\" && bash tools/create_disk.sh",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "show_summary": true,
@@ -9,7 +9,7 @@
   },
   {
     "label": "Build FAT32",
-    "command": "cmd.exe /C .\\tools\\build.bat BUILD_DOOM=0 BUILD_NETSURF=0 FS=FAT32",
+    "command": "cd \"$HOME/gaia-src\" && bash tools/build.sh BUILD_DOOM=0 BUILD_NETSURF=0 FS=FAT32",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "show_summary": true,
@@ -17,13 +17,7 @@
   },
   {
     "label": "Build EXT2",
-    "command": "C:/Windows/System32/cmd.exe",
-    "args": [
-      "/d",
-      "/s",
-      "/c",
-      "\"cd /d E:\\Projects\\Weird\\Gaia && tools\\build.bat BUILD_DOOM=0 BUILD_NETSURF=0 FS=EXT2\""
-    ],
+    "command": "cd \"$HOME/gaia-src\" && bash tools/build.sh BUILD_DOOM=0 BUILD_NETSURF=0 FS=EXT2",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "show_summary": true,
@@ -31,7 +25,7 @@
   },
   {
     "label": "Build FAT32 (Clean)",
-    "command": "cmd.exe /C .\\tools\\build.bat CLEAN=1 BUILD_DOOM=0 BUILD_NETSURF=0 FS=FAT32",
+    "command": "cd \"$HOME/gaia-src\" && bash tools/build.sh CLEAN=1 BUILD_DOOM=0 BUILD_NETSURF=0 FS=FAT32",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "show_summary": true,
@@ -39,13 +33,7 @@
   },
   {
     "label": "Build EXT2 (Clean)",
-    "command": "C:/Windows/System32/cmd.exe",
-    "args": [
-      "/d",
-      "/s",
-      "/c",
-      "\"cd /d E:\\Projects\\Weird\\Gaia && tools\\build.bat CLEAN=1 BUILD_DOOM=0 BUILD_NETSURF=0 FS=EXT2\""
-    ],
+    "command": "cd \"$HOME/gaia-src\" && bash tools/build.sh CLEAN=1 BUILD_DOOM=0 BUILD_NETSURF=0 FS=EXT2",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "show_summary": true,
@@ -53,7 +41,7 @@
   },
   {
     "label": "Build FAT32 (W/ All)",
-    "command": "cmd.exe /C .\\tools\\build.bat BUILD_ALL=1 FS=FAT32",
+    "command": "cd \"$HOME/gaia-src\" && bash tools/build.sh BUILD_ALL=1 FS=FAT32",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "show_summary": true,
@@ -61,7 +49,7 @@
   },
   {
     "label": "Build EXT2 (W/ All)",
-    "command": "cmd.exe /C .\\tools\\build.bat BUILD_ALL=1 FS=EXT2",
+    "command": "cd \"$HOME/gaia-src\" && bash tools/build.sh BUILD_ALL=1 FS=EXT2",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "show_summary": true,
@@ -69,7 +57,7 @@
   },
   {
     "label": "Build FAT32 (Clean W/ All)",
-    "command": "cmd.exe /C .\\tools\\build.bat CLEAN=1 BUILD_ALL=1 FS=FAT32",
+    "command": "cd \"$HOME/gaia-src\" && bash tools/build.sh CLEAN=1 BUILD_ALL=1 FS=FAT32",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "show_summary": true,
@@ -77,26 +65,34 @@
   },
   {
     "label": "Build EXT2 (Clean W/ All)",
-    "command": "cmd.exe /C .\\tools\\build.bat CLEAN=1 BUILD_ALL=1 FS=EXT2",
+    "command": "cd \"$HOME/gaia-src\" && bash tools/build.sh CLEAN=1 BUILD_ALL=1 FS=EXT2",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "show_summary": true,
     "show_command": true
   },
   {
-    "label": "Run FAT32",
-    "command": "cmd.exe /C .\\tools\\run.bat FS=FAT32",
+    "label": "Run ISO",
+    "command": "cd \"$HOME/gaia-src\" && bash tools/run.sh",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,
     "show_summary": true,
     "show_command": true
   },
-	{
-	  "label": "Run EXT2",
-	  "command": "cmd.exe /C .\\tools\\run.bat FS=EXT2",
-	  "use_new_terminal": false,
-	  "allow_concurrent_runs": false,
-	  "show_summary": true,
-	  "show_command": true
-	}
+  {
+    "label": "Run FAT32 (with disk)",
+    "command": "cd \"$HOME/gaia-src\" && bash tools/run.sh FS=FAT32 ATTACH_DISK=1",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "show_summary": true,
+    "show_command": true
+  },
+  {
+    "label": "Run EXT2 (with disk)",
+    "command": "cd \"$HOME/gaia-src\" && bash tools/run.sh FS=EXT2 ATTACH_DISK=1",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "show_summary": true,
+    "show_command": true
+  }
 ]
